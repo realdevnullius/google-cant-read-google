@@ -1,0 +1,52 @@
+# Copyright (c) 2026 realdevnullius (https://github.com/realdevnullius/google-cant-read-google)
+# SPDX-License-Identifier: SUL-1.0
+name: Extract Google Share Links
+
+on:
+  workflow_dispatch:
+    inputs:
+      links:
+        description: "Paste raw share.google/aimode or gemini.google.com/share links (or raw chat text)"
+        required: true
+        type: string
+      force_every_link:
+        description: "Render every link separately instead of grouping cumulative smstidx threads"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Playwright Chromium
+        run: |
+          pip install -q playwright
+          playwright install --with-deps chromium
+
+      - name: Extract Share Links to Markdown & ZIP
+        id: extract
+        env:
+          SHARE_LINKS_RAW: ${{ inputs.links }}
+          FORCE_EVERY: ${{ inputs.force_every_link }}
+        run: |
+          EXTRA_FLAG=""
+          if [ "$FORCE_EVERY" = "true" ]; then EXTRA_FLAG="--force-every-link"; fi
+          python extract_shares.py --out-dir exports $EXTRA_FLAG
+
+      - name: Upload Topic-Named Markdown Artifact (7-day retention, never committed to git)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.extract.outputs.artifact_name || format('share-export-run-{0}', github.run_number) }}
+          path: exports/*.md
+          retention-days: 7
