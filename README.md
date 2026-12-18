@@ -17,11 +17,11 @@ This repo converts batches of **`share.google/aimode/<ID>`** and **`gemini.googl
 
 ## Two No-Install Cloud Ways to Run It
 
-### Option A — Google Colab -> Google Drive or 1-Tap Mobile ZIP
-1. Click **Open in Colab** above (tip: click **Copy to Drive** once so it stays in your Google Drive as `AI_Mode_Cloud_Batch.ipynb`).
+### Option A — Google Colab -> Direct `.zip` Download (Plus Optional Google Drive Sync)
+1. Click **Open in Colab** above (tip: click **Copy to Drive** once if you want your own saved copy of `AI_Mode_Cloud_Batch.ipynb`).
 2. Paste your raw links or chat dump into `RAW_CHAT_OR_LINKS` and press **`▶` Play**.
-3. Approve **Connect to Google Drive** once (~90s total run), or uncheck `SAVE_TO_GOOGLE_DRIVE` and tap the **Download / Mobile Share `.zip`** button rendered at the bottom of the cell.
-4. In **Google AI Studio**, click **`+` -> Google Drive** -> `AI_Mode_Exports` -> attach `<topic_slug>_<timestamp>.md` (or upload from the `.zip`).
+3. When finished (~90s on first run, ~25s on repeat runs in the same session), your `<topic_slug>_<timestamp>.zip` auto-downloads and **Save / Share `.zip` & `.md`** buttons render below the cell. *(Optional: check `SAVE_TO_GOOGLE_DRIVE` to also write directly into `MyDrive/AI_Mode_Exports`; if browser cookie/popup shields block `drive.mount()`, the notebook automatically falls back to direct download instead of crashing.)*
+4. Unzip (or tap **Combined Markdown**) and attach `<topic_slug>_<timestamp>.md` in **Google AI Studio** (or pick it from **Google Drive -> `AI_Mode_Exports`** if Drive sync was enabled).
 
 ### Option B — GitHub Actions (Best on Mobile / Background Run With Screen Locked)
 1. Fork this repo (private fork recommended if your links are sensitive).
