@@ -9,6 +9,14 @@ on:
         description: "Paste raw share.google/aimode or gemini.google.com/share links (or raw chat text)"
         required: true
         type: string
+      runner_mode:
+        description: "Option A: ubuntu-latest (uses optional RESIDENTIAL_PROXY_URL / PLAYWRIGHT_CDP_URL secret) | Option B: self-hosted ($0.00 home residential runner)"
+        required: false
+        default: "ubuntu-latest"
+        type: choice
+        options:
+          - ubuntu-latest
+          - self-hosted
       force_every_link:
         description: "Render every link separately instead of grouping cumulative smstidx threads"
         required: false
@@ -20,33 +28,33 @@ permissions:
 
 jobs:
   extract:
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner_mode || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
       - name: Install Playwright Chromium
         run: |
           pip install -q playwright
-          playwright install --with-deps chromium
-
+          playwright install chromium
       - name: Extract Share Links to Markdown & ZIP
         id: extract
         env:
           SHARE_LINKS_RAW: ${{ inputs.links }}
           FORCE_EVERY: ${{ inputs.force_every_link }}
+          RESIDENTIAL_PROXY_URL: ${{ secrets.RESIDENTIAL_PROXY_URL }}
+          PLAYWRIGHT_CDP_URL: ${{ secrets.PLAYWRIGHT_CDP_URL }}
         run: |
           EXTRA_FLAG=""
           if [ "$FORCE_EVERY" = "true" ]; then EXTRA_FLAG="--force-every-link"; fi
           python extract_shares.py --out-dir exports $EXTRA_FLAG
-
-      - name: Upload Topic-Named Markdown Artifact (7-day retention, never committed to git)
+      - name: Upload Topic-Named Markdown & ZIP Artifact (7-day retention, never committed to git)
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.extract.outputs.artifact_name || format('share-export-run-{0}', github.run_number) }}
-          path: exports/*.md
+          path: |
+            exports/*.md
+            exports/*.zip
           retention-days: 7
