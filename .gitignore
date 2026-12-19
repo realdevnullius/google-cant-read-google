@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.env
+.gcrg_auth_v1.json
+exports/
+pw-profile/
+.venv/
+venv/
+*.zip
+*links*.txt
+thread_*.md
+
