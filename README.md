@@ -27,18 +27,21 @@ Already have the `share.google/aimode` or `gemini.google.com/share` page open in
 
 Prefer 1 click next time? Drag the **AI Mode -> .MD** button from `aimode_cloud_extractor_widget.html` (or `web_app.py`) onto your Bookmarks Bar.
 
-### 2. Batch Mode at Home: Self-Hosted Web UI or CLI (`$0.00/mo`, 0 CAPTCHAs)
+### 2. Batch Mode at Home: Self-Hosted Web UI or CLI (`$0.00/mo`)
 
-Run it on your own PC/Mac/Linux box. Because requests leave from your home ISP IP instead of a cloud datacenter, Google doesn't throw `/sorry/` CAPTCHAs:
+Run it on your own PC/Mac/Linux box so requests leave from your home ISP IP instead of a cloud datacenter:
 
 ```bash
 pip install playwright && playwright install chromium
 
-# Local Web UI (loopback, no passcode prompt needed):
+# Local Web UI (loopback, no passcode prompt; add --headed to default to a visible Chrome profile):
 python web_app.py --host 127.0.0.1 --port 8080 --local-no-auth
 
-# Or straight from the command line:
-python extract_shares.py --input-file links.txt --out-dir exports
+# If port 8080 gives WinError 10013 / port reserved on Windows, pick another port:
+python web_app.py --host 127.0.0.1 --port 8765 --local-no-auth
+
+# Or straight from the command line (add --headed if fresh headless Chromium hits /sorry/):
+python extract_shares.py --input-file links.txt --out-dir exports --headed
 ```
 
 Want to use it from your phone while away from home? Run `python web_app.py --host 127.0.0.1 --port 8080` (without `--local-no-auth`), claim a passcode on first load, and expose it over Cloudflare Tunnel or Tailscale Funnel.

@@ -26,8 +26,11 @@ SESSION_SECRET = secrets.token_bytes(32)
 TOKEN_TTL_SEC = 12 * 3600
 
 _LOCK = threading.Lock()
+_HEADED_LOCK = threading.Lock()
 _JOBS: dict[str, dict] = {}
 _LOCAL_NO_AUTH = False
+_ALLOW_HEADED = False
+_DEFAULT_HEADED = False
 
 
 def _detect_mode() -> dict:
@@ -235,6 +238,9 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
         <button id="btnInspect" type="button">Option C: $0.00 Browser Smart-Paste Mode</button>
         <label style="display:inline-flex;align-items:center;gap:6px;margin:0;font-weight:400;font-size:13px;color:var(--muted)">
           <input id="chkForce" type="checkbox"> Separate every link (skip smstidx grouping)
+        </label>
+        <label id="headedWrap" class="hidden" style="display:inline-flex;align-items:center;gap:6px;margin:0;font-weight:400;font-size:13px;color:var(--muted)">
+          <input id="chkHeaded" type="checkbox"> Visible Chrome window (persistent profile)
         </label>
       </div>
       <div id="mainStatus" class="status"></div>
@@ -509,6 +515,10 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
     const r = await fetch("/api/status");
     const st = await r.json();
     $("modeBadge").textContent = st.mode.label;
+    if (st.allow_headed) {
+      $("headedWrap").classList.remove("hidden");
+      $("chkHeaded").checked = Boolean(st.default_headed);
+    }
     if (st.auth_state === "local_no_auth") {
       $("authCard").classList.add("hidden");
       $("appMain").classList.remove("hidden");
@@ -545,6 +555,11 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
     };
   }
 
+  function cardKeyFor(grp) {
+    const head = grp[grp.length - 1];
+    return String(head.sid || "") + ":" + String(head.smstidx == null ? -1 : head.smstidx) + ":" + String(head.branch_number || 1);
+  }
+
   function renderSmartPasteCards(metas, groups) {
     currentMetas = metas;
     currentGroups = groups;
@@ -552,6 +567,7 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
     host.replaceChildren();
     groups.forEach((grp, idx) => {
       const head = grp[grp.length - 1];
+      const cardKey = cardKeyFor(grp);
       const box = document.createElement("div");
       box.className = "card";
       box.style.marginBottom = "12px";
@@ -569,7 +585,7 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
         deadNote.className = "status err";
         deadNote.textContent = "Hop-1 detected share.google/error (" + (head.error_location || "expired") + "). This dead link is recorded automatically — no paste needed.";
         box.appendChild(deadNote);
-        threadMdStore[idx] = "> **[DEAD / EXPIRED SHARE LINK]** `" + (head.original_url || head.url) + "` redirected to `share.google/error`.\n";
+        threadMdStore[cardKey] = "> **[DEAD / EXPIRED SHARE LINK]** `" + (head.original_url || head.url) + "` redirected to `share.google/error`.\n";
         host.appendChild(box);
         return;
       }
@@ -624,7 +640,7 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
       stat.className = "hint";
 
       function evaluateTurns(md) {
-        threadMdStore[idx] = md;
+        threadMdStore[cardKey] = md;
         const norm = md.toLowerCase().replace(/[^a-z0-9\u00c0-\u024f]+/g, " ");
         let hits = 0;
         pillEls.forEach(({item, el}) => {
@@ -651,9 +667,9 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
         }
       });
       ta.addEventListener("input", () => evaluateTurns(ta.value));
-      if (threadMdStore[idx]) {
-        ta.value = threadMdStore[idx];
-        evaluateTurns(threadMdStore[idx]);
+      if (threadMdStore[cardKey]) {
+        ta.value = threadMdStore[cardKey];
+        evaluateTurns(threadMdStore[cardKey]);
       }
       box.appendChild(ta);
       box.appendChild(stat);
@@ -732,12 +748,15 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
   $("btnAuto").onclick = async () => {
     $("btnAuto").disabled = true;
     $("mainStatus").className = "status";
-    $("mainStatus").textContent = "Running Hop-1 shmd grouping + headless Playwright extraction...";
+    const useHeaded = !$("headedWrap").classList.contains("hidden") && $("chkHeaded").checked;
+    $("mainStatus").textContent = useHeaded
+      ? "Running Hop-1 shmd grouping + visible Chrome (persistent profile)..."
+      : "Running Hop-1 shmd grouping + headless Playwright extraction...";
     try {
       const resp = await fetch("/api/extract", {
         method: "POST",
         headers: authHeaders({"Content-Type": "application/json"}),
-        body: JSON.stringify({raw_text: $("linksBox").value, force_every_link: $("chkForce").checked})
+        body: JSON.stringify({raw_text: $("linksBox").value, force_every_link: $("chkForce").checked, headed: useHeaded})
       });
       const data = await resp.json();
       if (!resp.ok) {
@@ -751,15 +770,15 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
         $("mainStatus").className = "status err";
         $("mainStatus").textContent =
           "Hop-2 answer bodies were blocked by Google /sorry/ CAPTCHA on all " + (data.live_threads || data.captcha_threads.length) +
-          " live thread(s) from this IP. No empty stub bundle was presented for download. " +
-          "Configure Option A (RESIDENTIAL_PROXY_URL / PLAYWRIGHT_CDP_URL), run Option B on your home residential IP, or finish using the collapsed head card(s) below with Option C Smart-Paste / Option D F12 Console:";
+          " live thread(s) from this browser context. No empty stub bundle was presented for download. " +
+          "Try Option D (F12 Console / Bookmarklet in your open browser tab), Option B with visible Chrome (--headed), Option C Smart-Paste below, or Option A (RESIDENTIAL_PROXY_URL / PLAYWRIGHT_CDP_URL).";
         if (data.metas && data.groups) renderSmartPasteCards(data.metas, data.groups);
       } else if (data.captcha_threads && data.captcha_threads.length > 0) {
         showResult(data);
         $("mainStatus").className = "status err";
         $("mainStatus").textContent =
-          "Datacenter IP hit Google /sorry/ on thread(s) " + data.captcha_threads.join(", ") +
-          ". Configure Option A (RESIDENTIAL_PROXY_URL / PLAYWRIGHT_CDP_URL), run Option B on residential IP, or complete those thread(s) via Option C Smart-Paste / Option D F12 Console below:";
+          "Datacenter IP or fresh headless context hit Google /sorry/ on thread(s) " + data.captcha_threads.join(", ") +
+          ". Complete those thread(s) via Option D (F12 Console / Bookmarklet), Option B (--headed), Option C Smart-Paste below, or Option A (RESIDENTIAL_PROXY_URL / PLAYWRIGHT_CDP_URL).";
         if (data.metas && data.groups) renderSmartPasteCards(data.metas, data.groups);
       } else {
         showResult(data);
@@ -771,7 +790,7 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
   };
 
   $("btnFinalize").onclick = async () => {
-    const pasted = currentGroups.map((_, idx) => (threadMdStore[idx] || "").trim());
+    const pasted = currentGroups.map(grp => (threadMdStore[cardKeyFor(grp)] || "").trim());
     if (pasted.some(x => !x)) {
       $("mainStatus").className = "status err";
       $("mainStatus").textContent = "Paste each live thread card before building the bundle.";
@@ -863,7 +882,16 @@ class WebHandler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(raw)
             return
         if path == "/api/status":
-            self._send_json(200, {"ok": True, "auth_state": _auth_state(), "mode": _detect_mode()})
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "auth_state": _auth_state(),
+                    "mode": _detect_mode(),
+                    "allow_headed": _ALLOW_HEADED,
+                    "default_headed": _DEFAULT_HEADED,
+                },
+            )
             return
         if path == "/api/client-tools":
             if not self._require_auth():
@@ -957,9 +985,14 @@ class WebHandler(http.server.BaseHTTPRequestHandler):
                 return
             raw_text = str(body.get("raw_text") or "")
             force = bool(body.get("force_every_link"))
+            use_headed = bool(body.get("headed", _DEFAULT_HEADED)) if _ALLOW_HEADED else False
             job_dir = _new_job_dir()
             try:
-                res = asyncio.run(core.run_batch_to_dir(raw_text, job_dir, force_every_link=force))
+                if use_headed:
+                    with _HEADED_LOCK:
+                        res = asyncio.run(core.run_batch_to_dir(raw_text, job_dir, force_every_link=force, headed=True))
+                else:
+                    res = asyncio.run(core.run_batch_to_dir(raw_text, job_dir, force_every_link=force, headed=False))
             except RuntimeError as exc:
                 shutil.rmtree(job_dir, ignore_errors=True)
                 self._send_json(503, {"error": str(exc)})
@@ -1033,7 +1066,9 @@ class WebHandler(http.server.BaseHTTPRequestHandler):
                 thread_mds.append(core.format_thread_markdown(idx, clean_grp, md))
             job_dir = _new_job_dir()
             res = core.write_export_bundle(job_dir, metas, sanitized_groups, thread_mds, unwrap_goto=True)
-            res["clean_count"] = sum(1 for g in sanitized_groups if not g[-1].get("dead_error"))
+            live_cnt = sum(1 for g in sanitized_groups if not g[-1].get("dead_error"))
+            res["live_threads"] = live_cnt
+            res["clean_count"] = live_cnt
             res["total_threads"] = len(sanitized_groups)
             res["captcha_threads"] = []
             self._send_json(200, _register_bundle(res))
@@ -1043,20 +1078,34 @@ class WebHandler(http.server.BaseHTTPRequestHandler):
 
 
 def main() -> int:
-    global _LOCAL_NO_AUTH
+    global _LOCAL_NO_AUTH, _ALLOW_HEADED, _DEFAULT_HEADED
     ap = argparse.ArgumentParser(description="Run universal extension-free web UI for google-cant-read-google.")
     ap.add_argument("--host", default=os.environ.get("HOST", "0.0.0.0"), help="Bind host (default 0.0.0.0 for Docker/Cloud Run; use 127.0.0.1 for local/tunnel).")
-    ap.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8080")), help="Bind port (default 8080).")
+    ap.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8080")), help="Bind port (default 8080; use 8765 or 0 if busy/reserved).")
     ap.add_argument("--local-no-auth", action="store_true", help="Disable passcode prompt ONLY when bound strictly to 127.0.0.1 or ::1.")
+    ap.add_argument("--headed", action="store_true", help="Default to visible Chrome/Chromium with persistent profile (local desktop use).")
     args = ap.parse_args()
     if args.local_no_auth:
         if args.host not in ("127.0.0.1", "::1"):
             print("Refusing --local-no-auth on non-loopback host. Bind --host 127.0.0.1 or use passcode auth.", file=sys.stderr)
             return 2
         _LOCAL_NO_AUTH = True
-    srv = http.server.ThreadingHTTPServer((args.host, args.port), WebHandler)
+    _DEFAULT_HEADED = bool(args.headed)
+    _ALLOW_HEADED = bool(args.headed or args.local_no_auth)
+    try:
+        srv = http.server.ThreadingHTTPServer((args.host, args.port), WebHandler)
+    except OSError as exc:
+        print(
+            f"[ERROR] Could not bind http://{args.host}:{args.port} ({exc}).\n"
+            f"Port {args.port} may already be in use or reserved (e.g., Windows WinError 10013 / Hyper-V / WSL2).\n"
+            "Try another port (e.g., --port 8765, --port 18080, or --port 0 to auto-pick a free port).\n"
+            f"Windows check: netstat -ano | findstr :{args.port}  &&  netsh int ipv4 show excludedportrange protocol=tcp",
+            file=sys.stderr,
+        )
+        return 2
+    bound_port = srv.server_address[1]
     mode = _detect_mode()
-    print(f"[google-cant-read-google web v2] Listening on http://{args.host}:{args.port} | {mode['label']} | auth={_auth_state()}")
+    print(f"[google-cant-read-google web v2] Listening on http://{args.host}:{bound_port} | {mode['label']} | auth={_auth_state()} | headed={_DEFAULT_HEADED}")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
