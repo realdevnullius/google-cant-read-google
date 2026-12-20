@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: SUL-1.0
 FROM mcr.microsoft.com/playwright/python:v1.50.0-noble
 WORKDIR /app
-COPY extract_shares.py web_app.py ./
+COPY extract_shares.py web_app.py bookmarklet.js ./
 USER pwuser
 ENV PORT=8080 HOST=0.0.0.0 PYTHONUNBUFFERED=1
 EXPOSE 8080

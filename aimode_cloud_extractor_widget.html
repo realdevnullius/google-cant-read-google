@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>google-cant-read-google v2 | Offline Option C/D Widget</title>
+<style>
+:root{--bg:#0b1120;--panel:#111827;--border:#1f2937;--txt:#f3f4f6;--muted:#9ca3af;--acc:#10b981;--acc-fg:#052e16}
+*{box-sizing:border-box}
+body{margin:0;min-height:100dvh;background:var(--bg);color:var(--txt);font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+.wrap{max-width:940px;margin:0 auto;padding:20px 16px 48px}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:16px;margin-bottom:16px}
+h1{font-size:19px;margin:0 0 4px}
+h2{font-size:16px;margin:0 0 8px}
+.hint{color:var(--muted);font-size:13px;margin:4px 0 10px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:10px}
+button,.btn{appearance:none;border:1px solid #374151;background:#1f2937;color:var(--txt);padding:9px 14px;border-radius:6px;font-size:13.5px;font-weight:600;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
+button.primary,.btn.primary{background:var(--acc);color:var(--acc-fg);border-color:var(--acc)}
+textarea,input[type=text]{width:100%;background:#030712;color:var(--txt);border:1px solid #374151;border-radius:6px;padding:10px 12px;font-size:14px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+pre{max-height:300px;overflow:auto;background:#030712;border:1px solid #1f2937;padding:12px;border-radius:6px;font-size:12.5px;white-space:pre-wrap;word-break:break-word}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>google-cant-read-google <span style="color:var(--acc);font-family:ui-monospace,monospace;font-size:13px">v2 Offline Widget</span></h1>
+    <p class="hint">100% offline browser widget (`$0.00`, zero server, zero extensions). Open this HTML file locally on any desktop or mobile browser.</p>
+  </div>
+
+  <div class="card">
+    <h2>Option D: Zero-CAPTCHA F12 DevTools Console Paste &amp; 1-Click Bookmarklet</h2>
+    <p class="hint">Open any <code>share.google/aimode</code> or <code>gemini.google.com/share</code> tab in your browser, then either paste the F12 Console script (auto-scrolls all 18+ virtualized turns, and <b>auto-downloads the complete <code>.md</code> file</b> (zero clipboard cut-offs)) or use the Bookmarklet:</p>
+    <div class="row">
+      <button id="btnCopyF12" type="button" class="primary">Copy F12 DevTools Console Script</button>
+      <a id="bmLink" class="btn" href="#">Drag to Bookmarks Bar: AI Mode &rarr; .MD</a>
+      <button id="btnCopyBm" type="button">Copy Bookmarklet URL</button>
+    </div>
+    <p id="optDMsg" class="hint">In the share tab: press <code>F12</code> (or <code>Ctrl+Shift+J</code>) &rarr; Console &rarr; Paste &rarr; <code>Enter</code>. <i>(Type <code>allow pasting</code> once if Chrome/Edge asks.)</i></p>
+  </div>
+
+  <div class="card">
+    <h2>Option C: Offline Rich Smart-Paste &rarr; Clean Multi-Turn Markdown (<code>.md</code>)</h2>
+    <p class="hint">Open a share page, press <b>Select All &rarr; Copy</b> (<code>Ctrl+A</code> then <code>Ctrl+C</code>, or mobile <i>Select All &rarr; Copy</i>), and paste inside the box below. Rich tables, nested lists, code fences, and citation links are converted safely in a detached <code>DOMParser</code>:</p>
+    <input id="topicInput" type="text" placeholder="Optional filename slug (e.g. legal_research_batch)" style="margin-bottom:8px">
+    <textarea id="pasteBox" rows="7" placeholder="Click here and press Paste (Ctrl+V)..."></textarea>
+    <div id="pasteStats" class="hint">Waiting for paste...</div>
+    <div class="row">
+      <button id="btnDlMd" type="button" class="primary">Download .md File</button>
+      <button id="btnShareMd" type="button">Share / Save (Mobile)</button>
+      <button id="btnCopyMd" type="button">Copy Clean Markdown</button>
+      <button id="btnClear" type="button">Clear</button>
+    </div>
+  </div>
+</div>
+<script>
+(() => {
+  const F12_SCRIPT = "// Copyright (c) 2026 realdevnullius (https://github.com/realdevnullius/google-cant-read-google)\n// SPDX-License-Identifier: SUL-1.0\n// Option D: Zero-CAPTCHA In-Tab Extractor \u2014 works BOTH pasted into F12 DevTools Console AND as a 1-click Bookmarklet!\n(async function () {\n  \"use strict\";\n  function sleep(ms) {\n    return new Promise(function (resolve) { setTimeout(resolve, ms); });\n  }\n\n  function isVisibleEl(el) {\n    if (!el || el.nodeType !== 1) return false;\n    if (el.hasAttribute(\"hidden\") || el.getAttribute(\"aria-hidden\") === \"true\") return false;\n    if (el.closest && el.closest(\"[hidden], [aria-hidden='true']\")) return false;\n    var dlg = el.closest && el.closest(\"[role='dialog'], dialog, [aria-modal='true']\");\n    if (dlg) {\n      var dst = window.getComputedStyle(dlg);\n      var dr = dlg.getBoundingClientRect();\n      if (!dst || dst.display === \"none\" || dst.visibility === \"hidden\" || parseFloat(dst.opacity || \"1\") === 0 || dr.width <= 0 || dr.height <= 0) {\n        return false;\n      }\n    }\n    var st = window.getComputedStyle(el);\n    if (!st || st.display === \"none\" || st.visibility === \"hidden\" || parseFloat(st.opacity || \"1\") === 0) return false;\n    var r = el.getBoundingClientRect();\n    return r.width > 0 || r.height > 0 || el.tagName === \"BR\" || el.tagName === \"TR\";\n  }\n\n  async function hydrateAllTurns() {\n    var expandRe = /^(show more|meer weergeven|view more|alles weergeven|expand|lees meer|show all|toon meer)$/i;\n    var scrollers = [document.scrollingElement || document.documentElement];\n    var candidates = document.querySelectorAll(\"div, main, section\");\n    for (var i = 0; i < candidates.length; i++) {\n      var el = candidates[i];\n      var st = window.getComputedStyle(el);\n      if (st && (st.overflowY === \"auto\" || st.overflowY === \"scroll\") && el.scrollHeight > el.clientHeight + 120) {\n        scrollers.push(el);\n      }\n    }\n    for (var s = 0; s < scrollers.length; s++) {\n      var sc = scrollers[s];\n      try {\n        var steps = [0.25, 0.5, 0.75, 1.0];\n        for (var k = 0; k < steps.length; k++) {\n          sc.scrollTop = Math.floor(sc.scrollHeight * steps[k]);\n          await sleep(90);\n        }\n      } catch (e) {}\n    }\n    var turns = document.querySelectorAll('div[data-subtree=\"aimc\"], share-turn-viewer');\n    for (var t = 0; t < turns.length; t++) {\n      try {\n        if (turns[t].scrollIntoView) turns[t].scrollIntoView({ block: \"nearest\" });\n      } catch (e) {}\n    }\n    await sleep(120);\n    var btns = document.querySelectorAll('button, [role=\"button\"]');\n    for (var b = 0; b < btns.length; b++) {\n      if (!isVisibleEl(btns[b])) continue;\n      var lbl = (btns[b].innerText || btns[b].getAttribute(\"aria-label\") || \"\").trim();\n      if (expandRe.test(lbl)) {\n        try { btns[b].click(); } catch (e) {}\n      }\n    }\n    await sleep(120);\n    try { window.scrollTo(0, 0); } catch (e) {}\n  }\n\n  function findLCA(nodes) {\n    var arr = Array.prototype.slice.call(nodes || []).filter(isVisibleEl);\n    if (!arr.length) return null;\n    if (arr.length === 1) {\n      var p = arr[0].parentElement;\n      return (p && p !== document.body && ((p.innerText || \"\").length > (arr[0].innerText || \"\").length + 60)) ? p : arr[0];\n    }\n    var cur = arr[0];\n    while (cur && cur !== document.documentElement) {\n      if (arr.every(function (n) { return cur.contains(n); })) return cur;\n      cur = cur.parentElement;\n    }\n    return document.body;\n  }\n\n  function makeFence(codeText, ch) {\n    var re = ch === \"~\" ? /~+/g : /`+/g;\n    var m = (codeText || \"\").match(re) || [];\n    var maxLen = 2;\n    for (var i = 0; i < m.length; i++) {\n      if (m[i].length > maxLen) maxLen = m[i].length;\n    }\n    return new Array(Math.max(3, maxLen + 1) + 1).join(ch);\n  }\n\n  function makeInlineCode(txt) {\n    var clean = (txt || \"\").replace(/\\r?\\n+/g, \" \").trim();\n    if (!clean) return \"\";\n    var m = clean.match(/`+/g) || [];\n    var maxLen = 0;\n    for (var i = 0; i < m.length; i++) {\n      if (m[i].length > maxLen) maxLen = m[i].length;\n    }\n    var ticks = new Array(maxLen + 2).join(\"`\");\n    var pad = (clean.charAt(0) === \"`\" || clean.charAt(clean.length - 1) === \"`\") ? \" \" : \"\";\n    return ticks + pad + clean + pad + ticks;\n  }\n\n  function cleanHref(href) {\n    if (!href) return \"\";\n    var trimmed = String(href).trim();\n    if (/^(javascript|data|vbscript|mailto):/i.test(trimmed)) return \"\";\n    try {\n      var base = (location && location.origin && location.origin !== \"null\") ? location.origin : \"https://www.google.com\";\n      var u = new URL(trimmed, base);\n      if (!/^https?:$/i.test(u.protocol)) return \"\";\n      if ((u.hostname === \"www.google.com\" || u.hostname === \"google.com\") && u.pathname === \"/url\") {\n        return u.searchParams.get(\"q\") || u.searchParams.get(\"url\") || u.href;\n      }\n      return u.href;\n    } catch (e) {\n      return \"\";\n    }\n  }\n\n  function fallbackLinkLabel(node, href) {\n    var lbl = (node.getAttribute(\"aria-label\") || node.getAttribute(\"title\") || node.getAttribute(\"data-tooltip\") || \"\").trim();\n    if (lbl) return lbl.replace(/\\s+/g, \" \");\n    try {\n      var u = new URL(href);\n      if ((u.hostname === \"www.google.com\" || u.hostname === \"google.com\") && u.pathname === \"/goto\") {\n        return \"source\";\n      }\n      return u.hostname.replace(/^www\\./i, \"\") || \"source\";\n    } catch (e) {\n      return \"source\";\n    }\n  }\n\n  var SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, SVG: 1, PATH: 1, NAV: 1, HEADER: 1, FOOTER: 1, FORM: 1, IFRAME: 1 };\n  var TURN_SEL = 'div[data-subtree=\"aimc\"], share-turn-viewer';\n\n  function walk(node, ctx) {\n    if (!node) return \"\";\n    if (node.nodeType === 3) return node.nodeValue || \"\";\n    if (node.nodeType !== 1) return \"\";\n    var tag = node.tagName.toUpperCase();\n    if (SKIP[tag]) return \"\";\n    if (!isVisibleEl(node)) return \"\";\n    if (tag === \"BUTTON\") {\n      if (!node.querySelector(\"a[href]\")) return \"\";\n    }\n    var tex = node.getAttribute(\"data-math\") || \"\";\n    if (!tex && (tag === \"MATH\" || (node.classList && node.classList.contains(\"katex\")))) {\n      var ann = node.querySelector('annotation[encoding=\"application/x-tex\"]');\n      if (ann && ann.textContent) tex = ann.textContent.trim();\n    }\n    if (tex) {\n      var isDisp = tag === \"DIV\" || (node.classList && node.classList.contains(\"katex-display\"));\n      return isDisp ? \"\\n\\n$$\\n\" + tex + \"\\n$$\\n\\n\" : \"$\" + tex + \"$\";\n    }\n    if (tag === \"BR\") return ctx.inTable ? \" <br> \" : \"\\n\";\n    if (tag === \"HR\") return ctx.inTable ? \" --- \" : \"\\n\\n---\\n\\n\";\n    if (tag === \"PRE\") {\n      var codeEl = node.querySelector(\"code\");\n      var cls = (codeEl && codeEl.className) || node.className || \"\";\n      var lm = String(cls).match(/language-([a-z0-9_+-]+)/i);\n      var lang = lm ? lm[1] : \"\";\n      var rawCode = (node.innerText || node.textContent || \"\").replace(/\\n+$/, \"\");\n      if (ctx.inTable) return makeInlineCode(rawCode);\n      var fence = makeFence(rawCode, \"`\");\n      return \"\\n\\n\" + fence + lang + \"\\n\" + rawCode + \"\\n\" + fence + \"\\n\\n\";\n    }\n    if (tag === \"CODE\") return makeInlineCode(node.innerText || node.textContent || \"\");\n    if (tag === \"TABLE\" && !ctx.inTable) {\n      var trs = Array.prototype.slice.call(node.querySelectorAll(\"tr\")).filter(function (tr) {\n        return tr.closest(\"table\") === node;\n      });\n      var rows = trs.map(function (tr) {\n        var cells = Array.prototype.slice.call(tr.children).filter(function (c) {\n          var ct = c.tagName.toUpperCase();\n          return ct === \"TH\" || ct === \"TD\";\n        });\n        return cells.map(function (td) {\n          var cellTxt = \"\";\n          for (var i = 0; i < td.childNodes.length; i++) {\n            cellTxt += walk(td.childNodes[i], { listDepth: 0, inTable: true, root: ctx.root });\n          }\n          return cellTxt.trim().replace(/\\|/g, \"\\\\|\").replace(/[\\s]{0,}\\n+[\\s]{0,}/g, \" <br> \");\n        });\n      }).filter(function (r) { return r.length > 0; });\n      if (!rows.length) return \"\";\n      var w = Math.max.apply(null, rows.map(function (r) { return r.length; }));\n      var padRow = function (r) {\n        var cp = r.slice();\n        while (cp.length < w) cp.push(\"\");\n        return cp;\n      };\n      var hdr = padRow(rows[0]);\n      var out = [\"| \" + hdr.join(\" | \") + \" |\", \"| \" + hdr.map(function () { return \"---\"; }).join(\" | \") + \" |\"];\n      for (var rIdx = 1; rIdx < rows.length; rIdx++) {\n        out.push(\"| \" + padRow(rows[rIdx]).join(\" | \") + \" |\");\n      }\n      return \"\\n\\n\" + out.join(\"\\n\") + \"\\n\\n\";\n    }\n    if ((tag === \"UL\" || tag === \"OL\") && !ctx.inTable) {\n      var isOl = tag === \"OL\";\n      var startNum = isOl ? (parseInt(node.getAttribute(\"start\") || \"1\", 10) || 1) : 1;\n      var items = [];\n      var idx = 0;\n      for (var cIdx = 0; cIdx < node.children.length; cIdx++) {\n        var li = node.children[cIdx];\n        if (li.tagName.toUpperCase() !== \"LI\" || !isVisibleEl(li)) continue;\n        var bullet = isOl ? ((startNum + idx) + \". \") : \"- \";\n        idx++;\n        var indent = new Array(ctx.listDepth * 2 + 1).join(\" \");\n        var liParts = \"\";\n        for (var k = 0; k < li.childNodes.length; k++) {\n          liParts += walk(li.childNodes[k], { listDepth: ctx.listDepth + 1, inTable: false, root: ctx.root });\n        }\n        var cleanedLi = liParts.trim().replace(/\\n{3,}/g, \"\\n\\n\");\n        if (cleanedLi) items.push(indent + bullet + cleanedLi.replace(/\\n/g, \"\\n\" + indent + \"  \"));\n      }\n      if (!items.length) return \"\";\n      return (ctx.listDepth === 0 ? \"\\n\\n\" : \"\\n\") + items.join(\"\\n\") + (ctx.listDepth === 0 ? \"\\n\\n\" : \"\");\n    }\n    var inner = \"\";\n    for (var j = 0; j < node.childNodes.length; j++) {\n      inner += walk(node.childNodes[j], ctx);\n    }\n    if (/^H[1-6]$/.test(tag) && !ctx.inTable) {\n      var ht = inner.trim().replace(/[\\s]{0,}\\n+[\\s]{0,}/g, \" \");\n      return ht ? \"\\n\\n\" + new Array(Number(tag.charAt(1)) + 1).join(\"#\") + \" \" + ht + \"\\n\\n\" : \"\";\n    }\n    if (tag === \"A\") {\n      var href = cleanHref(node.getAttribute(\"href\") || \"\");\n      var at = inner.trim().replace(/\\s+/g, \" \");\n      if (!href) return at;\n      var label = at || fallbackLinkLabel(node, href);\n      return \"[\" + label.replace(/\\[/g, \"\\\\[\").replace(/\\]/g, \"\\\\]\") + \"](\" + href + \")\";\n    }\n    if (tag === \"STRONG\" || tag === \"B\") return inner.trim() ? \" **\" + inner.trim() + \"** \" : \"\";\n    if (tag === \"EM\" || tag === \"I\") return inner.trim() ? \" _\" + inner.trim() + \"_ \" : \"\";\n    if (tag === \"BLOCKQUOTE\" && !ctx.inTable) return inner.trim() ? \"\\n\\n> \" + inner.trim().replace(/\\n/g, \"\\n> \") + \"\\n\\n\" : \"\";\n    if (!ctx.inTable && node.matches && node.matches(TURN_SEL) && node !== ctx.root) {\n      return \"\\n\\n---\\n\\n\" + inner.trim() + \"\\n\\n\";\n    }\n    if (!ctx.inTable && (tag === \"P\" || tag === \"DIV\" || tag === \"SECTION\" || tag === \"ARTICLE\")) {\n      return inner.trim() ? \"\\n\\n\" + inner.trim() + \"\\n\\n\" : \"\";\n    }\n    return inner;\n  }\n\n  await hydrateAllTurns();\n\n  var turnSets = [\n    document.querySelectorAll(\"share-turn-viewer\"),\n    document.querySelectorAll('div[data-subtree=\"aimc\"]'),\n    document.querySelectorAll('[data-subtree^=\"aim\"]'),\n    document.querySelectorAll('[data-container-id=\"main-col\"]')\n  ];\n  var root = null;\n  var turnCount = 0;\n  for (var sIdx = 0; sIdx < turnSets.length; sIdx++) {\n    var vis = Array.prototype.slice.call(turnSets[sIdx] || []).filter(isVisibleEl);\n    if (vis.length > 0) {\n      turnCount = vis.length;\n      root = findLCA(vis);\n      break;\n    }\n  }\n  if (!root) {\n    root = document.querySelector(\"main\") || document.querySelector(\"#search\") || document.body;\n  }\n  var bodyMd = walk(root, { listDepth: 0, inTable: false, root: root })\n    .replace(/[ \\t]+\\n/g, \"\\n\")\n    .replace(/\\n{3,}/g, \"\\n\\n\")\n    .replace(/^(---\\n\\n)+/, \"\")\n    .trim();\n  var ts = new Date().toISOString().replace(/[:.]/g, \"-\").slice(0, 19) + \"Z\";\n  var titleSlug = (document.title || \"ai_mode_export\").replace(/[^A-Za-z0-9_-]+/g, \"_\").replace(/^_+|_+$/g, \"\").slice(0, 44) || \"ai_mode_export\";\n  var gotoMatches = bodyMd.match(/https:\\/\\/(?:www\\.)?google\\.com\\/goto\\?url=[^\\s)\\]>\"]+/g) || [];\n  var header = \"# Google Share In-Tab Export (\" + ts + \")\\n\"\n    + \"- **Source URL:** \" + location.href + \"\\n\"\n    + \"- **Title:** \" + (document.title || \"\") + \"\\n\"\n    + \"- **Visible turn containers:** \" + turnCount + \"\\n\"\n    + \"- **Captured `/goto` citations:** \" + gotoMatches.length + \"\\n\\n---\\n\\n\";\n  var fullMd = header + bodyMd + \"\\n\";\n  var fname = titleSlug + \"_\" + ts + \".md\";\n  var blob = new Blob([fullMd], { type: \"text/markdown;charset=utf-8\" });\n  var dlUrl = URL.createObjectURL(blob);\n  var a = document.createElement(\"a\");\n  a.href = dlUrl;\n  a.download = fname;\n  document.body.appendChild(a);\n  a.click();\n  a.remove();\n  setTimeout(function () { URL.revokeObjectURL(dlUrl); }, 30000);\n  console.log(\"[google-cant-read-google] Auto-downloaded \" + fname + \" (\" + fullMd.length.toLocaleString() + \" chars, \" + turnCount + \" turn container(s), \" + gotoMatches.length + \" /goto citation(s)) \u2014 zero clipboard cut-offs.\");\n  return { filename: fname, chars: fullMd.length, turns: turnCount, gotoCitations: gotoMatches.length };\n})();\n";
+  const BM_URI = "javascript:(async%20function%20()%20%7B%20%22use%20strict%22;%20function%20sleep(ms)%20%7B%20return%20new%20Promise(function%20(resolve)%20%7B%20setTimeout(resolve,%20ms);%20%7D);%20%7D%20function%20isVisibleEl(el)%20%7B%20if%20(!el%20%7C%7C%20el.nodeType%20!==%201)%20return%20false;%20if%20(el.hasAttribute(%22hidden%22)%20%7C%7C%20el.getAttribute(%22aria-hidden%22)%20===%20%22true%22)%20return%20false;%20if%20(el.closest%20%26%26%20el.closest(%22%5Bhidden%5D,%20%5Baria-hidden='true'%5D%22))%20return%20false;%20var%20dlg%20=%20el.closest%20%26%26%20el.closest(%22%5Brole='dialog'%5D,%20dialog,%20%5Baria-modal='true'%5D%22);%20if%20(dlg)%20%7B%20var%20dst%20=%20window.getComputedStyle(dlg);%20var%20dr%20=%20dlg.getBoundingClientRect();%20if%20(!dst%20%7C%7C%20dst.display%20===%20%22none%22%20%7C%7C%20dst.visibility%20===%20%22hidden%22%20%7C%7C%20parseFloat(dst.opacity%20%7C%7C%20%221%22)%20===%200%20%7C%7C%20dr.width%20%3C=%200%20%7C%7C%20dr.height%20%3C=%200)%20%7B%20return%20false;%20%7D%20%7D%20var%20st%20=%20window.getComputedStyle(el);%20if%20(!st%20%7C%7C%20st.display%20===%20%22none%22%20%7C%7C%20st.visibility%20===%20%22hidden%22%20%7C%7C%20parseFloat(st.opacity%20%7C%7C%20%221%22)%20===%200)%20return%20false;%20var%20r%20=%20el.getBoundingClientRect();%20return%20r.width%20%3E%200%20%7C%7C%20r.height%20%3E%200%20%7C%7C%20el.tagName%20===%20%22BR%22%20%7C%7C%20el.tagName%20===%20%22TR%22;%20%7D%20async%20function%20hydrateAllTurns()%20%7B%20var%20expandRe%20=%20%2F%5E(show%20more%7Cmeer%20weergeven%7Cview%20more%7Calles%20weergeven%7Cexpand%7Clees%20meer%7Cshow%20all%7Ctoon%20meer)%24%2Fi;%20var%20scrollers%20=%20%5Bdocument.scrollingElement%20%7C%7C%20document.documentElement%5D;%20var%20candidates%20=%20document.querySelectorAll(%22div,%20main,%20section%22);%20for%20(var%20i%20=%200;%20i%20%3C%20candidates.length;%20i++)%20%7B%20var%20el%20=%20candidates%5Bi%5D;%20var%20st%20=%20window.getComputedStyle(el);%20if%20(st%20%26%26%20(st.overflowY%20===%20%22auto%22%20%7C%7C%20st.overflowY%20===%20%22scroll%22)%20%26%26%20el.scrollHeight%20%3E%20el.clientHeight%20+%20120)%20%7B%20scrollers.push(el);%20%7D%20%7D%20for%20(var%20s%20=%200;%20s%20%3C%20scrollers.length;%20s++)%20%7B%20var%20sc%20=%20scrollers%5Bs%5D;%20try%20%7B%20var%20steps%20=%20%5B0.25,%200.5,%200.75,%201.0%5D;%20for%20(var%20k%20=%200;%20k%20%3C%20steps.length;%20k++)%20%7B%20sc.scrollTop%20=%20Math.floor(sc.scrollHeight%20*%20steps%5Bk%5D);%20await%20sleep(90);%20%7D%20%7D%20catch%20(e)%20%7B%7D%20%7D%20var%20turns%20=%20document.querySelectorAll('div%5Bdata-subtree=%22aimc%22%5D,%20share-turn-viewer');%20for%20(var%20t%20=%200;%20t%20%3C%20turns.length;%20t++)%20%7B%20try%20%7B%20if%20(turns%5Bt%5D.scrollIntoView)%20turns%5Bt%5D.scrollIntoView(%7B%20block:%20%22nearest%22%20%7D);%20%7D%20catch%20(e)%20%7B%7D%20%7D%20await%20sleep(120);%20var%20btns%20=%20document.querySelectorAll('button,%20%5Brole=%22button%22%5D');%20for%20(var%20b%20=%200;%20b%20%3C%20btns.length;%20b++)%20%7B%20if%20(!isVisibleEl(btns%5Bb%5D))%20continue;%20var%20lbl%20=%20(btns%5Bb%5D.innerText%20%7C%7C%20btns%5Bb%5D.getAttribute(%22aria-label%22)%20%7C%7C%20%22%22).trim();%20if%20(expandRe.test(lbl))%20%7B%20try%20%7B%20btns%5Bb%5D.click();%20%7D%20catch%20(e)%20%7B%7D%20%7D%20%7D%20await%20sleep(120);%20try%20%7B%20window.scrollTo(0,%200);%20%7D%20catch%20(e)%20%7B%7D%20%7D%20function%20findLCA(nodes)%20%7B%20var%20arr%20=%20Array.prototype.slice.call(nodes%20%7C%7C%20%5B%5D).filter(isVisibleEl);%20if%20(!arr.length)%20return%20null;%20if%20(arr.length%20===%201)%20%7B%20var%20p%20=%20arr%5B0%5D.parentElement;%20return%20(p%20%26%26%20p%20!==%20document.body%20%26%26%20((p.innerText%20%7C%7C%20%22%22).length%20%3E%20(arr%5B0%5D.innerText%20%7C%7C%20%22%22).length%20+%2060))%20%3F%20p%20:%20arr%5B0%5D;%20%7D%20var%20cur%20=%20arr%5B0%5D;%20while%20(cur%20%26%26%20cur%20!==%20document.documentElement)%20%7B%20if%20(arr.every(function%20(n)%20%7B%20return%20cur.contains(n);%20%7D))%20return%20cur;%20cur%20=%20cur.parentElement;%20%7D%20return%20document.body;%20%7D%20function%20makeFence(codeText,%20ch)%20%7B%20var%20re%20=%20ch%20===%20%22~%22%20%3F%20%2F~+%2Fg%20:%20%2F%60+%2Fg;%20var%20m%20=%20(codeText%20%7C%7C%20%22%22).match(re)%20%7C%7C%20%5B%5D;%20var%20maxLen%20=%202;%20for%20(var%20i%20=%200;%20i%20%3C%20m.length;%20i++)%20%7B%20if%20(m%5Bi%5D.length%20%3E%20maxLen)%20maxLen%20=%20m%5Bi%5D.length;%20%7D%20return%20new%20Array(Math.max(3,%20maxLen%20+%201)%20+%201).join(ch);%20%7D%20function%20makeInlineCode(txt)%20%7B%20var%20clean%20=%20(txt%20%7C%7C%20%22%22).replace(%2F%5Cr%3F%5Cn+%2Fg,%20%22%20%22).trim();%20if%20(!clean)%20return%20%22%22;%20var%20m%20=%20clean.match(%2F%60+%2Fg)%20%7C%7C%20%5B%5D;%20var%20maxLen%20=%200;%20for%20(var%20i%20=%200;%20i%20%3C%20m.length;%20i++)%20%7B%20if%20(m%5Bi%5D.length%20%3E%20maxLen)%20maxLen%20=%20m%5Bi%5D.length;%20%7D%20var%20ticks%20=%20new%20Array(maxLen%20+%202).join(%22%60%22);%20var%20pad%20=%20(clean.charAt(0)%20===%20%22%60%22%20%7C%7C%20clean.charAt(clean.length%20-%201)%20===%20%22%60%22)%20%3F%20%22%20%22%20:%20%22%22;%20return%20ticks%20+%20pad%20+%20clean%20+%20pad%20+%20ticks;%20%7D%20function%20cleanHref(href)%20%7B%20if%20(!href)%20return%20%22%22;%20var%20trimmed%20=%20String(href).trim();%20if%20(%2F%5E(javascript%7Cdata%7Cvbscript%7Cmailto):%2Fi.test(trimmed))%20return%20%22%22;%20try%20%7B%20var%20base%20=%20(location%20%26%26%20location.origin%20%26%26%20location.origin%20!==%20%22null%22)%20%3F%20location.origin%20:%20%22https:%2F%2Fwww.google.com%22;%20var%20u%20=%20new%20URL(trimmed,%20base);%20if%20(!%2F%5Ehttps%3F:%24%2Fi.test(u.protocol))%20return%20%22%22;%20if%20((u.hostname%20===%20%22www.google.com%22%20%7C%7C%20u.hostname%20===%20%22google.com%22)%20%26%26%20u.pathname%20===%20%22%2Furl%22)%20%7B%20return%20u.searchParams.get(%22q%22)%20%7C%7C%20u.searchParams.get(%22url%22)%20%7C%7C%20u.href;%20%7D%20return%20u.href;%20%7D%20catch%20(e)%20%7B%20return%20%22%22;%20%7D%20%7D%20function%20fallbackLinkLabel(node,%20href)%20%7B%20var%20lbl%20=%20(node.getAttribute(%22aria-label%22)%20%7C%7C%20node.getAttribute(%22title%22)%20%7C%7C%20node.getAttribute(%22data-tooltip%22)%20%7C%7C%20%22%22).trim();%20if%20(lbl)%20return%20lbl.replace(%2F%5Cs+%2Fg,%20%22%20%22);%20try%20%7B%20var%20u%20=%20new%20URL(href);%20if%20((u.hostname%20===%20%22www.google.com%22%20%7C%7C%20u.hostname%20===%20%22google.com%22)%20%26%26%20u.pathname%20===%20%22%2Fgoto%22)%20%7B%20return%20%22source%22;%20%7D%20return%20u.hostname.replace(%2F%5Ewww%5C.%2Fi,%20%22%22)%20%7C%7C%20%22source%22;%20%7D%20catch%20(e)%20%7B%20return%20%22source%22;%20%7D%20%7D%20var%20SKIP%20=%20%7B%20SCRIPT:%201,%20STYLE:%201,%20NOSCRIPT:%201,%20SVG:%201,%20PATH:%201,%20NAV:%201,%20HEADER:%201,%20FOOTER:%201,%20FORM:%201,%20IFRAME:%201%20%7D;%20var%20TURN_SEL%20=%20'div%5Bdata-subtree=%22aimc%22%5D,%20share-turn-viewer';%20function%20walk(node,%20ctx)%20%7B%20if%20(!node)%20return%20%22%22;%20if%20(node.nodeType%20===%203)%20return%20node.nodeValue%20%7C%7C%20%22%22;%20if%20(node.nodeType%20!==%201)%20return%20%22%22;%20var%20tag%20=%20node.tagName.toUpperCase();%20if%20(SKIP%5Btag%5D)%20return%20%22%22;%20if%20(!isVisibleEl(node))%20return%20%22%22;%20if%20(tag%20===%20%22BUTTON%22)%20%7B%20if%20(!node.querySelector(%22a%5Bhref%5D%22))%20return%20%22%22;%20%7D%20var%20tex%20=%20node.getAttribute(%22data-math%22)%20%7C%7C%20%22%22;%20if%20(!tex%20%26%26%20(tag%20===%20%22MATH%22%20%7C%7C%20(node.classList%20%26%26%20node.classList.contains(%22katex%22))))%20%7B%20var%20ann%20=%20node.querySelector('annotation%5Bencoding=%22application%2Fx-tex%22%5D');%20if%20(ann%20%26%26%20ann.textContent)%20tex%20=%20ann.textContent.trim();%20%7D%20if%20(tex)%20%7B%20var%20isDisp%20=%20tag%20===%20%22DIV%22%20%7C%7C%20(node.classList%20%26%26%20node.classList.contains(%22katex-display%22));%20return%20isDisp%20%3F%20%22%5Cn%5Cn%24%24%5Cn%22%20+%20tex%20+%20%22%5Cn%24%24%5Cn%5Cn%22%20:%20%22%24%22%20+%20tex%20+%20%22%24%22;%20%7D%20if%20(tag%20===%20%22BR%22)%20return%20ctx.inTable%20%3F%20%22%20%3Cbr%3E%20%22%20:%20%22%5Cn%22;%20if%20(tag%20===%20%22HR%22)%20return%20ctx.inTable%20%3F%20%22%20---%20%22%20:%20%22%5Cn%5Cn---%5Cn%5Cn%22;%20if%20(tag%20===%20%22PRE%22)%20%7B%20var%20codeEl%20=%20node.querySelector(%22code%22);%20var%20cls%20=%20(codeEl%20%26%26%20codeEl.className)%20%7C%7C%20node.className%20%7C%7C%20%22%22;%20var%20lm%20=%20String(cls).match(%2Flanguage-(%5Ba-z0-9_+-%5D+)%2Fi);%20var%20lang%20=%20lm%20%3F%20lm%5B1%5D%20:%20%22%22;%20var%20rawCode%20=%20(node.innerText%20%7C%7C%20node.textContent%20%7C%7C%20%22%22).replace(%2F%5Cn+%24%2F,%20%22%22);%20if%20(ctx.inTable)%20return%20makeInlineCode(rawCode);%20var%20fence%20=%20makeFence(rawCode,%20%22%60%22);%20return%20%22%5Cn%5Cn%22%20+%20fence%20+%20lang%20+%20%22%5Cn%22%20+%20rawCode%20+%20%22%5Cn%22%20+%20fence%20+%20%22%5Cn%5Cn%22;%20%7D%20if%20(tag%20===%20%22CODE%22)%20return%20makeInlineCode(node.innerText%20%7C%7C%20node.textContent%20%7C%7C%20%22%22);%20if%20(tag%20===%20%22TABLE%22%20%26%26%20!ctx.inTable)%20%7B%20var%20trs%20=%20Array.prototype.slice.call(node.querySelectorAll(%22tr%22)).filter(function%20(tr)%20%7B%20return%20tr.closest(%22table%22)%20===%20node;%20%7D);%20var%20rows%20=%20trs.map(function%20(tr)%20%7B%20var%20cells%20=%20Array.prototype.slice.call(tr.children).filter(function%20(c)%20%7B%20var%20ct%20=%20c.tagName.toUpperCase();%20return%20ct%20===%20%22TH%22%20%7C%7C%20ct%20===%20%22TD%22;%20%7D);%20return%20cells.map(function%20(td)%20%7B%20var%20cellTxt%20=%20%22%22;%20for%20(var%20i%20=%200;%20i%20%3C%20td.childNodes.length;%20i++)%20%7B%20cellTxt%20+=%20walk(td.childNodes%5Bi%5D,%20%7B%20listDepth:%200,%20inTable:%20true,%20root:%20ctx.root%20%7D);%20%7D%20return%20cellTxt.trim().replace(%2F%5C%7C%2Fg,%20%22%5C%5C%7C%22).replace(%2F%5B%5Cs%5D%7B0,%7D%5Cn+%5B%5Cs%5D%7B0,%7D%2Fg,%20%22%20%3Cbr%3E%20%22);%20%7D);%20%7D).filter(function%20(r)%20%7B%20return%20r.length%20%3E%200;%20%7D);%20if%20(!rows.length)%20return%20%22%22;%20var%20w%20=%20Math.max.apply(null,%20rows.map(function%20(r)%20%7B%20return%20r.length;%20%7D));%20var%20padRow%20=%20function%20(r)%20%7B%20var%20cp%20=%20r.slice();%20while%20(cp.length%20%3C%20w)%20cp.push(%22%22);%20return%20cp;%20%7D;%20var%20hdr%20=%20padRow(rows%5B0%5D);%20var%20out%20=%20%5B%22%7C%20%22%20+%20hdr.join(%22%20%7C%20%22)%20+%20%22%20%7C%22,%20%22%7C%20%22%20+%20hdr.map(function%20()%20%7B%20return%20%22---%22;%20%7D).join(%22%20%7C%20%22)%20+%20%22%20%7C%22%5D;%20for%20(var%20rIdx%20=%201;%20rIdx%20%3C%20rows.length;%20rIdx++)%20%7B%20out.push(%22%7C%20%22%20+%20padRow(rows%5BrIdx%5D).join(%22%20%7C%20%22)%20+%20%22%20%7C%22);%20%7D%20return%20%22%5Cn%5Cn%22%20+%20out.join(%22%5Cn%22)%20+%20%22%5Cn%5Cn%22;%20%7D%20if%20((tag%20===%20%22UL%22%20%7C%7C%20tag%20===%20%22OL%22)%20%26%26%20!ctx.inTable)%20%7B%20var%20isOl%20=%20tag%20===%20%22OL%22;%20var%20startNum%20=%20isOl%20%3F%20(parseInt(node.getAttribute(%22start%22)%20%7C%7C%20%221%22,%2010)%20%7C%7C%201)%20:%201;%20var%20items%20=%20%5B%5D;%20var%20idx%20=%200;%20for%20(var%20cIdx%20=%200;%20cIdx%20%3C%20node.children.length;%20cIdx++)%20%7B%20var%20li%20=%20node.children%5BcIdx%5D;%20if%20(li.tagName.toUpperCase()%20!==%20%22LI%22%20%7C%7C%20!isVisibleEl(li))%20continue;%20var%20bullet%20=%20isOl%20%3F%20((startNum%20+%20idx)%20+%20%22.%20%22)%20:%20%22-%20%22;%20idx++;%20var%20indent%20=%20new%20Array(ctx.listDepth%20*%202%20+%201).join(%22%20%22);%20var%20liParts%20=%20%22%22;%20for%20(var%20k%20=%200;%20k%20%3C%20li.childNodes.length;%20k++)%20%7B%20liParts%20+=%20walk(li.childNodes%5Bk%5D,%20%7B%20listDepth:%20ctx.listDepth%20+%201,%20inTable:%20false,%20root:%20ctx.root%20%7D);%20%7D%20var%20cleanedLi%20=%20liParts.trim().replace(%2F%5Cn%7B3,%7D%2Fg,%20%22%5Cn%5Cn%22);%20if%20(cleanedLi)%20items.push(indent%20+%20bullet%20+%20cleanedLi.replace(%2F%5Cn%2Fg,%20%22%5Cn%22%20+%20indent%20+%20%22%20%22));%20%7D%20if%20(!items.length)%20return%20%22%22;%20return%20(ctx.listDepth%20===%200%20%3F%20%22%5Cn%5Cn%22%20:%20%22%5Cn%22)%20+%20items.join(%22%5Cn%22)%20+%20(ctx.listDepth%20===%200%20%3F%20%22%5Cn%5Cn%22%20:%20%22%22);%20%7D%20var%20inner%20=%20%22%22;%20for%20(var%20j%20=%200;%20j%20%3C%20node.childNodes.length;%20j++)%20%7B%20inner%20+=%20walk(node.childNodes%5Bj%5D,%20ctx);%20%7D%20if%20(%2F%5EH%5B1-6%5D%24%2F.test(tag)%20%26%26%20!ctx.inTable)%20%7B%20var%20ht%20=%20inner.trim().replace(%2F%5B%5Cs%5D%7B0,%7D%5Cn+%5B%5Cs%5D%7B0,%7D%2Fg,%20%22%20%22);%20return%20ht%20%3F%20%22%5Cn%5Cn%22%20+%20new%20Array(Number(tag.charAt(1))%20+%201).join(%22%23%22)%20+%20%22%20%22%20+%20ht%20+%20%22%5Cn%5Cn%22%20:%20%22%22;%20%7D%20if%20(tag%20===%20%22A%22)%20%7B%20var%20href%20=%20cleanHref(node.getAttribute(%22href%22)%20%7C%7C%20%22%22);%20var%20at%20=%20inner.trim().replace(%2F%5Cs+%2Fg,%20%22%20%22);%20if%20(!href)%20return%20at;%20var%20label%20=%20at%20%7C%7C%20fallbackLinkLabel(node,%20href);%20return%20%22%5B%22%20+%20label.replace(%2F%5C%5B%2Fg,%20%22%5C%5C%5B%22).replace(%2F%5C%5D%2Fg,%20%22%5C%5C%5D%22)%20+%20%22%5D(%22%20+%20href%20+%20%22)%22;%20%7D%20if%20(tag%20===%20%22STRONG%22%20%7C%7C%20tag%20===%20%22B%22)%20return%20inner.trim()%20%3F%20%22%20**%22%20+%20inner.trim()%20+%20%22**%20%22%20:%20%22%22;%20if%20(tag%20===%20%22EM%22%20%7C%7C%20tag%20===%20%22I%22)%20return%20inner.trim()%20%3F%20%22%20_%22%20+%20inner.trim()%20+%20%22_%20%22%20:%20%22%22;%20if%20(tag%20===%20%22BLOCKQUOTE%22%20%26%26%20!ctx.inTable)%20return%20inner.trim()%20%3F%20%22%5Cn%5Cn%3E%20%22%20+%20inner.trim().replace(%2F%5Cn%2Fg,%20%22%5Cn%3E%20%22)%20+%20%22%5Cn%5Cn%22%20:%20%22%22;%20if%20(!ctx.inTable%20%26%26%20node.matches%20%26%26%20node.matches(TURN_SEL)%20%26%26%20node%20!==%20ctx.root)%20%7B%20return%20%22%5Cn%5Cn---%5Cn%5Cn%22%20+%20inner.trim()%20+%20%22%5Cn%5Cn%22;%20%7D%20if%20(!ctx.inTable%20%26%26%20(tag%20===%20%22P%22%20%7C%7C%20tag%20===%20%22DIV%22%20%7C%7C%20tag%20===%20%22SECTION%22%20%7C%7C%20tag%20===%20%22ARTICLE%22))%20%7B%20return%20inner.trim()%20%3F%20%22%5Cn%5Cn%22%20+%20inner.trim()%20+%20%22%5Cn%5Cn%22%20:%20%22%22;%20%7D%20return%20inner;%20%7D%20await%20hydrateAllTurns();%20var%20turnSets%20=%20%5B%20document.querySelectorAll(%22share-turn-viewer%22),%20document.querySelectorAll('div%5Bdata-subtree=%22aimc%22%5D'),%20document.querySelectorAll('%5Bdata-subtree%5E=%22aim%22%5D'),%20document.querySelectorAll('%5Bdata-container-id=%22main-col%22%5D')%20%5D;%20var%20root%20=%20null;%20var%20turnCount%20=%200;%20for%20(var%20sIdx%20=%200;%20sIdx%20%3C%20turnSets.length;%20sIdx++)%20%7B%20var%20vis%20=%20Array.prototype.slice.call(turnSets%5BsIdx%5D%20%7C%7C%20%5B%5D).filter(isVisibleEl);%20if%20(vis.length%20%3E%200)%20%7B%20turnCount%20=%20vis.length;%20root%20=%20findLCA(vis);%20break;%20%7D%20%7D%20if%20(!root)%20%7B%20root%20=%20document.querySelector(%22main%22)%20%7C%7C%20document.querySelector(%22%23search%22)%20%7C%7C%20document.body;%20%7D%20var%20bodyMd%20=%20walk(root,%20%7B%20listDepth:%200,%20inTable:%20false,%20root:%20root%20%7D)%20.replace(%2F%5B%20%5Ct%5D+%5Cn%2Fg,%20%22%5Cn%22)%20.replace(%2F%5Cn%7B3,%7D%2Fg,%20%22%5Cn%5Cn%22)%20.replace(%2F%5E(---%5Cn%5Cn)+%2F,%20%22%22)%20.trim();%20var%20ts%20=%20new%20Date().toISOString().replace(%2F%5B:.%5D%2Fg,%20%22-%22).slice(0,%2019)%20+%20%22Z%22;%20var%20titleSlug%20=%20(document.title%20%7C%7C%20%22ai_mode_export%22).replace(%2F%5B%5EA-Za-z0-9_-%5D+%2Fg,%20%22_%22).replace(%2F%5E_+%7C_+%24%2Fg,%20%22%22).slice(0,%2044)%20%7C%7C%20%22ai_mode_export%22;%20var%20gotoMatches%20=%20bodyMd.match(%2Fhttps:%5C%2F%5C%2F(%3F:www%5C.)%3Fgoogle%5C.com%5C%2Fgoto%5C%3Furl=%5B%5E%5Cs)%5C%5D%3E%22%5D+%2Fg)%20%7C%7C%20%5B%5D;%20var%20header%20=%20%22%23%20Google%20Share%20In-Tab%20Export%20(%22%20+%20ts%20+%20%22)%5Cn%22%20+%20%22-%20**Source%20URL:**%20%22%20+%20location.href%20+%20%22%5Cn%22%20+%20%22-%20**Title:**%20%22%20+%20(document.title%20%7C%7C%20%22%22)%20+%20%22%5Cn%22%20+%20%22-%20**Visible%20turn%20containers:**%20%22%20+%20turnCount%20+%20%22%5Cn%22%20+%20%22-%20**Captured%20%60%2Fgoto%60%20citations:**%20%22%20+%20gotoMatches.length%20+%20%22%5Cn%5Cn---%5Cn%5Cn%22;%20var%20fullMd%20=%20header%20+%20bodyMd%20+%20%22%5Cn%22;%20var%20fname%20=%20titleSlug%20+%20%22_%22%20+%20ts%20+%20%22.md%22;%20var%20blob%20=%20new%20Blob(%5BfullMd%5D,%20%7B%20type:%20%22text%2Fmarkdown;charset=utf-8%22%20%7D);%20var%20dlUrl%20=%20URL.createObjectURL(blob);%20var%20a%20=%20document.createElement(%22a%22);%20a.href%20=%20dlUrl;%20a.download%20=%20fname;%20document.body.appendChild(a);%20a.click();%20a.remove();%20setTimeout(function%20()%20%7B%20URL.revokeObjectURL(dlUrl);%20%7D,%2030000);%20console.log(%22%5Bgoogle-cant-read-google%5D%20Auto-downloaded%20%22%20+%20fname%20+%20%22%20(%22%20+%20fullMd.length.toLocaleString()%20+%20%22%20chars,%20%22%20+%20turnCount%20+%20%22%20turn%20container(s),%20%22%20+%20gotoMatches.length%20+%20%22%20%2Fgoto%20citation(s))%20%E2%80%94%20zero%20clipboard%20cut-offs.%22);%20return%20%7B%20filename:%20fname,%20chars:%20fullMd.length,%20turns:%20turnCount,%20gotoCitations:%20gotoMatches.length%20%7D;%20%7D)();";
+  const $ = id => document.getElementById(id);
+  $("bmLink").setAttribute("href", BM_URI);
+  $("bmLink").addEventListener("click", ev => {
+    ev.preventDefault();
+    $("optDMsg").textContent = "Drag that button to your browser Bookmarks Bar (or click 'Copy F12 DevTools Console Script'), then use it on an open share.google or gemini.google.com tab!";
+  });
+
+  async function copySafe(txt) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(txt);
+      return;
+    }
+    const ta = document.createElement("textarea");
+    ta.value = txt; document.body.appendChild(ta); ta.select();
+    document.execCommand("copy"); ta.remove();
+  }
+
+  $("btnCopyF12").onclick = async () => {
+    await copySafe(F12_SCRIPT);
+    $("btnCopyF12").textContent = "Copied F12 Console Script!";
+    setTimeout(() => ($("btnCopyF12").textContent = "Copy F12 DevTools Console Script"), 2000);
+  };
+  $("btnCopyBm").onclick = async () => {
+    await copySafe(BM_URI);
+    $("btnCopyBm").textContent = "Copied Bookmarklet URL!";
+    setTimeout(() => ($("btnCopyBm").textContent = "Copy Bookmarklet URL"), 2000);
+  };
+
+  function makeFence(codeText) {
+    const runs = (codeText || "").match(/`+/g) || [];
+    let maxLen = 2;
+    for (const r of runs) if (r.length > maxLen) maxLen = r.length;
+    return "`".repeat(Math.max(3, maxLen + 1));
+  }
+  function makeInlineCode(txt) {
+    const clean = (txt || "").replace(/\r?\n+/g, " ").trim();
+    if (!clean) return "";
+    const runs = clean.match(/`+/g) || [];
+    let maxLen = 0;
+    for (const r of runs) if (r.length > maxLen) maxLen = r.length;
+    const ticks = "`".repeat(maxLen + 1);
+    const pad = (clean.startsWith("`") || clean.endsWith("`")) ? " " : "";
+    return ticks + pad + clean + pad + ticks;
+  }
+
+  function htmlToMd(rawHtml) {
+    const doc = new DOMParser().parseFromString(rawHtml || "", "text/html");
+    const SKIP = new Set(["SCRIPT","STYLE","NOSCRIPT","SVG","PATH","NAV","HEADER","FOOTER","FORM","IFRAME","OBJECT"]);
+    const TURN_SEL = 'div[data-subtree="aimc"], share-turn-viewer';
+    function isHidden(el) {
+      if (!el || el.nodeType !== 1) return false;
+      if (el.hasAttribute("hidden") || el.getAttribute("aria-hidden") === "true") return true;
+      return /display\s*:\s*none|visibility\s*:\s*hidden/i.test(el.getAttribute("style") || "");
+    }
+    function cleanHref(href) {
+      if (!href) return "";
+      const t = href.trim();
+      if (/^(javascript|data|vbscript|mailto):/i.test(t)) return "";
+      try {
+        const u = new URL(t, "https://www.google.com");
+        if (!/^https?:$/i.test(u.protocol)) return "";
+        if ((u.hostname === "www.google.com" || u.hostname === "google.com") && u.pathname === "/url") {
+          return u.searchParams.get("q") || u.searchParams.get("url") || u.href;
+        }
+        return u.href;
+      } catch { return ""; }
+    }
+    function fallbackLbl(n, href) {
+      const lbl = (n.getAttribute("aria-label") || n.getAttribute("title") || "").trim();
+      if (lbl) return lbl.replace(/\s+/g, " ");
+      try { return new URL(href).hostname.replace(/^www\./i, "") || "source"; } catch { return "source"; }
+    }
+    function findLCA(nodes) {
+      const arr = Array.from(nodes || []).filter(el => !isHidden(el));
+      if (!arr.length) return null;
+      if (arr.length === 1) return arr[0].parentElement && arr[0].parentElement !== doc.body ? arr[0].parentElement : arr[0];
+      let cur = arr[0];
+      while (cur && cur !== doc.documentElement) {
+        if (arr.every(n => cur.contains(n))) return cur;
+        cur = cur.parentElement;
+      }
+      return doc.body || doc.documentElement;
+    }
+    let root = null;
+    for (const sel of ["share-turn-viewer", 'div[data-subtree="aimc"]', '[data-subtree^="aim"]']) {
+      const s = doc.querySelectorAll(sel);
+      if (s && s.length > 0) { root = findLCA(s); break; }
+    }
+    if (!root) root = doc.body || doc.documentElement;
+
+    function walk(n, ctx) {
+      if (!n) return "";
+      if (n.nodeType === 3) return n.nodeValue || "";
+      if (n.nodeType !== 1) return "";
+      const tag = n.tagName.toUpperCase();
+      if (SKIP.has(tag) || isHidden(n)) return "";
+      if (tag === "BUTTON" && !n.querySelector("a[href]")) return "";
+      if (tag === "BR") return ctx.inTable ? " <br> " : "\n";
+      if (tag === "HR") return ctx.inTable ? " --- " : "\n\n---\n\n";
+      if (tag === "PRE") {
+        const c = n.querySelector("code");
+        const m = ((c && c.className) || "").match(/language-([a-z0-9_+-]+)/i);
+        const rawCode = (n.textContent || "").replace(/\n+$/, "");
+        if (ctx.inTable) return makeInlineCode(rawCode);
+        const f = makeFence(rawCode);
+        return "\n\n" + f + (m ? m[1] : "") + "\n" + rawCode + "\n" + f + "\n\n";
+      }
+      if (tag === "CODE") return makeInlineCode(n.textContent || "");
+      if (tag === "TABLE" && !ctx.inTable) {
+        const trs = Array.from(n.querySelectorAll("tr")).filter(tr => tr.closest("table") === n);
+        const rows = trs.map(tr => Array.from(tr.children).filter(c => /^(TH|TD)$/i.test(c.tagName)).map(td => {
+          let cell = "";
+          for (const ch of td.childNodes) cell += walk(ch, { listDepth: 0, inTable: true, root: ctx.root });
+          return cell.trim().replace(/\|/g, "\\|").replace(/[\s]{0,}\n+[\s]{0,}/g, " <br> ");
+        })).filter(r => r.length > 0);
+        if (!rows.length) return "";
+        const w = Math.max(...rows.map(r => r.length));
+        const pad = r => r.concat(Array(w - r.length).fill(""));
+        const hdr = pad(rows[0]);
+        const out = ["| " + hdr.join(" | ") + " |", "| " + hdr.map(() => "---").join(" | ") + " |"];
+        for (const r of rows.slice(1)) out.push("| " + pad(r).join(" | ") + " |");
+        return "\n\n" + out.join("\n") + "\n\n";
+      }
+      if ((tag === "UL" || tag === "OL") && !ctx.inTable) {
+        const isOl = tag === "OL";
+        const startNum = isOl ? (parseInt(n.getAttribute("start") || "1", 10) || 1) : 1;
+        const items = [];
+        let idx = 0;
+        for (const li of Array.from(n.children)) {
+          if (li.tagName.toUpperCase() !== "LI" || isHidden(li)) continue;
+          const bullet = isOl ? (startNum + idx) + ". " : "- ";
+          idx++;
+          const indent = "  ".repeat(ctx.listDepth);
+          let liTxt = "";
+          for (const ch of li.childNodes) liTxt += walk(ch, { listDepth: ctx.listDepth + 1, inTable: false, root: ctx.root });
+          const cleaned = liTxt.trim().replace(/\n{3,}/g, "\n\n");
+          if (cleaned) items.push(indent + bullet + cleaned.replace(/\n/g, "\n" + indent + "  "));
+        }
+        if (!items.length) return "";
+        return (ctx.listDepth === 0 ? "\n\n" : "\n") + items.join("\n") + (ctx.listDepth === 0 ? "\n\n" : "");
+      }
+      let inner = "";
+      for (const c of n.childNodes) inner += walk(c, ctx);
+      if (/^H[1-6]$/.test(tag) && !ctx.inTable) {
+        const t = inner.trim().replace(/[\s]{0,}\n+[\s]{0,}/g, " ");
+        return t ? "\n\n" + "#".repeat(Number(tag[1])) + " " + t + "\n\n" : "";
+      }
+      if (tag === "A") {
+        const href = cleanHref(n.getAttribute("href") || "");
+        const t = inner.trim().replace(/\s+/g, " ");
+        if (!href) return t;
+        return "[" + (t || fallbackLbl(n, href)) + "](" + href + ")";
+      }
+      if (tag === "STRONG" || tag === "B") return inner.trim() ? " **" + inner.trim() + "** " : "";
+      if (tag === "EM" || tag === "I") return inner.trim() ? " _" + inner.trim() + "_ " : "";
+      if (tag === "BLOCKQUOTE" && !ctx.inTable) return inner.trim() ? "\n\n> " + inner.trim().replace(/\n/g, "\n> ") + "\n\n" : "";
+      if (!ctx.inTable && n.matches && n.matches(TURN_SEL) && n !== ctx.root) return "\n\n---\n\n" + inner.trim() + "\n\n";
+      if (!ctx.inTable && /^(P|DIV|SECTION|ARTICLE)$/.test(tag)) return inner.trim() ? "\n\n" + inner.trim() + "\n\n" : "";
+      return inner;
+    }
+    return walk(root, { listDepth: 0, inTable: false, root }).replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").replace(/^(---\n\n)+/, "").trim();
+  }
+
+  function updateStats() {
+    const md = $("pasteBox").value || "";
+    const gotos = (md.match(/https:\/\/(?:www\.)?google\.com\/goto\?url=/g) || []).length;
+    $("pasteStats").textContent = md ? ("Ready: " + md.length.toLocaleString() + " chars Markdown (" + gotos + " /goto links; run web_app.py or extract_shares.py to unwrap /goto redirects server-side).") : "Waiting for paste...";
+  }
+
+  $("pasteBox").addEventListener("paste", ev => {
+    const dt = ev.clipboardData;
+    if (!dt) return;
+    const rawHtml = dt.getData("text/html");
+    if (rawHtml && rawHtml.trim().length > 40) {
+      ev.preventDefault();
+      $("pasteBox").value = htmlToMd(rawHtml);
+      updateStats();
+    } else {
+      setTimeout(updateStats, 20);
+    }
+  });
+  $("pasteBox").addEventListener("input", updateStats);
+
+  function buildFilename() {
+    const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19) + "Z";
+    const slug = ($("topicInput").value || "ai_mode_export").replace(/[^A-Za-z0-9_-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 44) || "ai_mode_export";
+    return slug + "_" + ts + ".md";
+  }
+
+  $("btnDlMd").onclick = () => {
+    const md = ($("pasteBox").value || "").trim();
+    if (!md) return;
+    const fn = buildFilename();
+    const u = URL.createObjectURL(new Blob([md + "\n"], {type: "text/markdown;charset=utf-8"}));
+    const a = document.createElement("a");
+    a.href = u; a.download = fn; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(u), 30000);
+  };
+  $("btnShareMd").onclick = async () => {
+    const md = ($("pasteBox").value || "").trim();
+    if (!md) return;
+    const fn = buildFilename();
+    const f = new File([md + "\n"], fn, {type: "text/plain"});
+    if (navigator.canShare && navigator.canShare({files: [f]})) {
+      await navigator.share({files: [f], title: fn});
+    } else {
+      $("btnDlMd").click();
+    }
+  };
+  $("btnCopyMd").onclick = async () => {
+    await copySafe($("pasteBox").value || "");
+    $("btnCopyMd").textContent = "Copied!";
+    setTimeout(() => ($("btnCopyMd").textContent = "Copy Clean Markdown"), 1800);
+  };
+  $("btnClear").onclick = () => { $("pasteBox").value = ""; updateStats(); };
+})();
+</script>
+</body>
+</html>

@@ -1,14 +1,16 @@
 # Copyright (c) 2026 realdevnullius (https://github.com/realdevnullius/google-cant-read-google)
 # SPDX-License-Identifier: SUL-1.0
-"""Extension-free Universal Web App for google-cant-read-google.
+"""Extension-free Universal Web App for google-cant-read-google (v2).
 
 Works in every stock browser (Edge, Chrome, Chromium, Opera, Firefox, Safari, Android, iOS)
-with zero browser extensions, combining:
+with zero browser extensions, combining all 4 extraction modes:
   - Option A (Public Cloud): Headless extraction via RESIDENTIAL_PROXY_URL or PLAYWRIGHT_CDP_URL.
   - Option B ($0.00 Self-Hosted Residential): Direct headless extraction via home IP + Cloudflare Tunnel / Tailscale Funnel.
-  - Universal $0.00 Browser Smart-Paste Fallback: Hop-1 shmd collapses pasted links into head cards (<1s);
-    user copies the opened head page and pastes rich HTML into an inert DOMParser -> Markdown + server-side
+  - Option C ($0.00 Universal Browser Smart-Paste): Hop-1 shmd collapses pasted links into head cards (<1s);
+    user copies the opened head page ( or pastes F12 Console output ) into an inert DOMParser -> Markdown + server-side
     google.com/goto?url=CAES... unwrapping -> .md + .zip download / native mobile share.
+  - Option D ($0.00 Zero-CAPTCHA In-Tab F12 DevTools Console Script & 1-Click Bookmarklet): Runs directly inside an
+    open share.google/aimode or gemini.google.com/share tab, auto-scrolls all lazy turns, and auto-downloads the complete .md file (zero clipboard cut-offs).
 """
 import argparse, asyncio, hashlib, hmac, http.server, json, os, re, secrets, shutil, sys, tempfile, threading, time, urllib.parse
 import extract_shares as core
@@ -35,7 +37,7 @@ def _detect_mode() -> dict:
         return {"code": "option_a_cdp", "label": "Option A: Cloud Remote Browser (CDP)", "endpoint": core.redact_url(cdp)}
     if prx:
         return {"code": "option_a_proxy", "label": "Option A: Cloud + Residential Proxy (aimode-only)", "endpoint": core.redact_url(prx)}
-    return {"code": "option_b_or_paste", "label": "Option B: Direct Residential IP + $0.00 Smart-Paste Fallback", "endpoint": "direct"}
+    return {"code": "option_b_or_paste", "label": "Option B: Direct Residential IP + Option C/D ($0.00)", "endpoint": "direct"}
 
 
 def _env_passcode() -> str:
@@ -151,6 +153,7 @@ def _register_bundle(res: dict) -> dict:
         "md_name": res["combined_name"],
         "zip_name": res["zip_name"],
         "unwrapped_goto_count": res.get("unwrapped_goto_count", 0),
+        "dead_count": res.get("dead_count", 0),
         "captcha_threads": res.get("captcha_threads", []),
         "clean_count": res.get("clean_count", 0),
         "total_threads": res.get("total_threads", 0),
@@ -170,7 +173,7 @@ INDEX_HTML = r"""<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>google-cant-read-google | Universal Share Extractor</title>
+<title>google-cant-read-google v2 | Universal Share Extractor</title>
 <style>
 :root{--bg:#0b1120;--panel:#111827;--border:#1f2937;--txt:#f3f4f6;--muted:#9ca3af;--acc:#10b981;--acc-fg:#052e16;--warn:#f59e0b;--err:#ef4444}
 *{box-sizing:border-box}
@@ -181,10 +184,10 @@ h1{font-size:19px;margin:0;letter-spacing:-.01em}
 .badge{font-size:12px;padding:4px 10px;border:1px solid #065f46;background:#064e3b;color:#a7f3d0;border-radius:4px;font-family:ui-monospace,monospace}
 .card{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:16px;margin-bottom:16px}
 label{display:block;font-weight:600;margin-bottom:6px;font-size:14px}
-textarea,input[type=password],input[type=text]{width:100%;background:#030712;color:var(--txt);border:1px solid #374151;border-radius:6px;padding:10px 12px;font-size:16px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+textarea,input[type=password],input[type=text]{width:100%;background:#030712;color:var(--txt);border:1px solid #374151;border-radius:6px;padding:10px 12px;font-size:15px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
 textarea:focus,input:focus{outline:2px solid var(--acc);border-color:transparent}
 .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:12px}
-button,.btn{appearance:none;border:1px solid #374151;background:#1f2937;color:var(--txt);padding:10px 15px;border-radius:6px;font-size:14px;font-weight:600;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
+button,.btn{appearance:none;border:1px solid #374151;background:#1f2937;color:var(--txt);padding:9px 14px;border-radius:6px;font-size:13.5px;font-weight:600;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
 button.primary,.btn.primary{background:var(--acc);color:var(--acc-fg);border-color:var(--acc)}
 button:disabled{opacity:.5;cursor:not-allowed}
 .hint{color:var(--muted);font-size:13px;margin:6px 0 0}
@@ -193,6 +196,7 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .pills{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
 .pill{font-size:12px;padding:3px 8px;border-radius:4px;border:1px solid #374151;background:#030712;color:var(--muted);font-family:ui-monospace,monospace}
 .pill.hit{border-color:#059669;background:#064e3b;color:#d1fae5}
+.pill.dead{border-color:#dc2626;background:#450a0a;color:#fecaca}
 .paste-zone{margin-top:8px;min-height:86px}
 .hidden{display:none!important}
 pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #1f2937;padding:12px;border-radius:6px;font-size:12.5px;white-space:pre-wrap;word-break:break-word}
@@ -202,8 +206,8 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
 <div class="wrap">
   <header>
     <div>
-      <h1>google-cant-read-google</h1>
-      <div class="hint">Extension-free batch extractor for <code>share.google/aimode</code> &amp; <code>gemini.google.com/share</code></div>
+      <h1>google-cant-read-google <span style="font-size:13px;color:var(--acc);font-family:ui-monospace,monospace">v2</span></h1>
+      <div class="hint">Extension-free batch extractor for <code>share.google/aimode</code> &amp; <code>gemini.google.com/share</code> (<code>g.co/gemini/share</code>)</div>
     </div>
     <div id="modeBadge" class="badge">Checking server mode...</div>
   </header>
@@ -223,10 +227,10 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
   <main id="appMain" class="hidden">
     <section class="card">
       <label for="linksBox">1. Paste Google AI Mode or Gemini Share Links (or raw WhatsApp / Telegram dump)</label>
-      <textarea id="linksBox" rows="5" placeholder="https://share.google/aimode/... or https://gemini.google.com/share/..."></textarea>
+      <textarea id="linksBox" rows="5" placeholder="https://share.google/aimode/... or https://gemini.google.com/share/... or https://g.co/gemini/share/..."></textarea>
       <div class="row">
         <button id="btnAuto" type="button" class="primary">Auto Extract (Option A / Option B Headless)</button>
-        <button id="btnInspect" type="button">$0.00 Browser Smart-Paste Mode (Zero Proxy / Any Device)</button>
+        <button id="btnInspect" type="button">Option C: $0.00 Browser Smart-Paste Mode</button>
         <label style="display:inline-flex;align-items:center;gap:6px;margin:0;font-weight:400;font-size:13px;color:var(--muted)">
           <input id="chkForce" type="checkbox"> Separate every link (skip smstidx grouping)
         </label>
@@ -234,9 +238,20 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
       <div id="mainStatus" class="status"></div>
     </section>
 
+    <section class="card">
+      <label>Option D: $0.00 Zero-CAPTCHA In-Tab F12 DevTools Console Paste &amp; 1-Click Bookmarklet</label>
+      <p class="hint">Already viewing a <code>share.google/aimode</code> or <code>gemini.google.com/share</code> page in your browser? Run Option D right inside that tab (auto-scrolls all 18+ lazy turns, preserves tables/code/citations, and <b>auto-downloads the complete <code>.md</code> file</b> straight to your Downloads folder with zero clipboard cut-offs):</p>
+      <div class="row">
+        <button id="btnCopyF12" type="button" class="primary">Copy F12 DevTools Console Script</button>
+        <a id="bookmarkletAnchor" class="btn" href="#">Drag to Bookmarks Bar: AI Mode &rarr; .MD</a>
+        <button id="btnCopyBm" type="button">Copy Bookmarklet URL</button>
+      </div>
+      <div id="optDStatus" class="hint" style="margin-top:8px">F12 Console how-to: open the share link tab &rarr; press <code>F12</code> (or <code>Ctrl+Shift+J</code> / <code>Cmd+Option+J</code>) &rarr; Console &rarr; Paste &rarr; press <code>Enter</code>. <i>(First time in Chrome/Edge? Type <code>allow pasting</code> once if prompted.)</i></div>
+    </section>
+
     <section id="smartPasteSection" class="card hidden">
-      <h2 style="margin:0 0 6px;font-size:16px">2. Smart-Paste Cumulative Head Threads ($0.00, Zero Extensions)</h2>
-      <p class="hint" style="margin-bottom:14px">Hop-1 <code>shmd</code> collapsed your links into cumulative head links below. For each thread: tap <b>Open Head Link</b>, press <b>Select All &rarr; Copy</b> (<code>Ctrl+A</code> then <code>Ctrl+C</code>, or mobile <i>Select All &rarr; Copy</i>), then paste into its box. Rich formatting &amp; citations are preserved automatically.</p>
+      <h2 style="margin:0 0 6px;font-size:16px">2. Option C: Smart-Paste Cumulative Head Threads ($0.00, Zero Extensions)</h2>
+      <p class="hint" style="margin-bottom:14px">Hop-1 <code>shmd</code> collapsed your links into cumulative head cards below. For each live thread: tap <b>Open Head Link</b>, then either press <b>Select All &rarr; Copy</b> (<code>Ctrl+A</code> then <code>Ctrl+C</code>) and paste below — or click <b>Load Downloaded .md File</b> to import an F12 auto-downloaded <code>.md</code> without using the clipboard.</p>
       <div id="threadCards"></div>
       <div class="row">
         <button id="btnFinalize" type="button" class="primary">Build Topic .md + .zip &amp; Unwrap /goto Citations</button>
@@ -263,6 +278,8 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
   let currentGroups = [];
   let currentMetas = [];
   let currentResult = null;
+  let f12ScriptText = "";
+  let bookmarkletUriText = "";
   const threadMdStore = {};
 
   const $ = id => document.getElementById(id);
@@ -272,13 +289,54 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
     return h;
   }
 
+  async function copyTextSafe(txt) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(txt);
+      return;
+    }
+    const ta = document.createElement("textarea");
+    ta.value = txt;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+  }
+
+  function makeFence(codeText) {
+    const runs = (codeText || "").match(/`+/g) || [];
+    let maxLen = 2;
+    for (const r of runs) if (r.length > maxLen) maxLen = r.length;
+    return "`".repeat(Math.max(3, maxLen + 1));
+  }
+
+  function makeInlineCode(txt) {
+    const clean = (txt || "").replace(/\r?\n+/g, " ").trim();
+    if (!clean) return "";
+    const runs = clean.match(/`+/g) || [];
+    let maxLen = 0;
+    for (const r of runs) if (r.length > maxLen) maxLen = r.length;
+    const ticks = "`".repeat(maxLen + 1);
+    const pad = (clean.startsWith("`") || clean.endsWith("`")) ? " " : "";
+    return ticks + pad + clean + pad + ticks;
+  }
+
   function htmlClipboardToMarkdown(rawHtml) {
     const doc = new DOMParser().parseFromString(rawHtml || "", "text/html");
-    const SKIP = new Set(["SCRIPT","STYLE","NOSCRIPT","SVG","PATH","BUTTON","NAV","HEADER","FOOTER","FORM","IFRAME","OBJECT"]);
+    const SKIP = new Set(["SCRIPT","STYLE","NOSCRIPT","SVG","PATH","NAV","HEADER","FOOTER","FORM","IFRAME","OBJECT"]);
+    const TURN_SEL = 'div[data-subtree="aimc"], share-turn-viewer';
+
+    function isHiddenInClipboard(el) {
+      if (!el || el.nodeType !== 1) return false;
+      if (el.hasAttribute("hidden") || el.getAttribute("aria-hidden") === "true") return true;
+      const inlineStyle = (el.getAttribute("style") || "").toLowerCase();
+      if (/display\s*:\s*none|visibility\s*:\s*hidden/.test(inlineStyle)) return true;
+      return false;
+    }
+
     function cleanHref(href) {
       if (!href) return "";
       const t = href.trim();
-      if (/^(javascript|data|vbscript):/i.test(t)) return "";
+      if (/^(javascript|data|vbscript|mailto):/i.test(t)) return "";
       try {
         const u = new URL(t, "https://www.google.com");
         if (!/^https?:$/i.test(u.protocol)) return "";
@@ -288,26 +346,76 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
         return u.href;
       } catch { return ""; }
     }
-    function walk(n) {
+
+    function fallbackLabel(n, href) {
+      const lbl = (n.getAttribute("aria-label") || n.getAttribute("title") || n.getAttribute("data-tooltip") || "").trim();
+      if (lbl) return lbl.replace(/\s+/g, " ");
+      try {
+        const u = new URL(href);
+        if ((u.hostname === "www.google.com" || u.hostname === "google.com") && u.pathname === "/goto") return "source";
+        return u.hostname.replace(/^www\./i, "") || "source";
+      } catch { return "source"; }
+    }
+
+    function findLCA(nodes) {
+      const arr = Array.from(nodes || []).filter(el => !isHiddenInClipboard(el));
+      if (!arr.length) return null;
+      if (arr.length === 1) return arr[0].parentElement && arr[0].parentElement !== doc.body ? arr[0].parentElement : arr[0];
+      let cur = arr[0];
+      while (cur && cur !== doc.documentElement) {
+        if (arr.every(n => cur.contains(n))) return cur;
+        cur = cur.parentElement;
+      }
+      return doc.body || doc.documentElement;
+    }
+
+    const turnSets = [
+      doc.querySelectorAll("share-turn-viewer"),
+      doc.querySelectorAll('div[data-subtree="aimc"]'),
+      doc.querySelectorAll('[data-subtree^="aim"]'),
+    ];
+    let root = null;
+    for (const s of turnSets) {
+      if (s && s.length > 0) { root = findLCA(s); break; }
+    }
+    if (!root) root = doc.body || doc.documentElement;
+
+    function walk(n, ctx) {
       if (!n) return "";
       if (n.nodeType === Node.TEXT_NODE) return n.nodeValue || "";
       if (n.nodeType !== Node.ELEMENT_NODE) return "";
       const tag = n.tagName.toUpperCase();
-      if (SKIP.has(tag)) return "";
-      if (n.getAttribute("aria-hidden") === "true") return "";
-      if (tag === "BR") return "\n";
-      if (tag === "HR") return "\n\n---\n\n";
+      if (SKIP.has(tag) || isHiddenInClipboard(n)) return "";
+      if (tag === "BUTTON" && !n.querySelector("a[href]")) return "";
+
+      let tex = n.getAttribute("data-math") || "";
+      if (!tex && (tag === "MATH" || (n.classList && n.classList.contains("katex")))) {
+        const ann = n.querySelector('annotation[encoding="application/x-tex"]');
+        if (ann && ann.textContent) tex = ann.textContent.trim();
+      }
+      if (tex) return (tag === "DIV" || (n.classList && n.classList.contains("katex-display"))) ? "\n\n$$\n" + tex + "\n$$\n\n" : "$" + tex + "$";
+
+      if (tag === "BR") return ctx.inTable ? " <br> " : "\n";
+      if (tag === "HR") return ctx.inTable ? " --- " : "\n\n---\n\n";
       if (tag === "PRE") {
         const c = n.querySelector("code");
         const m = ((c && c.className) || "").match(/language-([a-z0-9_+-]+)/i);
-        return "\n\n```" + (m ? m[1] : "") + "\n" + (n.textContent || "").replace(/\n+$/, "") + "\n```\n\n";
+        const rawCode = (n.textContent || "").replace(/\n+$/, "");
+        if (ctx.inTable) return makeInlineCode(rawCode);
+        const fence = makeFence(rawCode);
+        return "\n\n" + fence + (m ? m[1] : "") + "\n" + rawCode + "\n" + fence + "\n\n";
       }
-      if (tag === "CODE") return "`" + (n.textContent || "").trim() + "`";
-      if (tag === "TABLE") {
-        const rows = Array.from(n.querySelectorAll("tr")).map(tr =>
-          Array.from(tr.querySelectorAll("th,td")).map(td =>
-            (td.textContent || "").trim().replace(/\|/g, "\\|").replace(/\s*\n+\s*/g, " <br> ")
-          )
+      if (tag === "CODE") return makeInlineCode(n.textContent || "");
+      if (tag === "TABLE" && !ctx.inTable) {
+        const trs = Array.from(n.querySelectorAll("tr")).filter(tr => tr.closest("table") === n);
+        const rows = trs.map(tr =>
+          Array.from(tr.children)
+            .filter(c => c.tagName.toUpperCase() === "TH" || c.tagName.toUpperCase() === "TD")
+            .map(td => {
+              let cell = "";
+              for (const ch of td.childNodes) cell += walk(ch, { listDepth: 0, inTable: true, root: ctx.root });
+              return cell.trim().replace(/\|/g, "\\|").replace(/[\s]{0,}\n+[\s]{0,}/g, " <br> ");
+            })
         ).filter(r => r.length > 0);
         if (!rows.length) return "";
         const w = Math.max(...rows.map(r => r.length));
@@ -317,32 +425,83 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
         for (const r of rows.slice(1)) out.push("| " + pad(r).join(" | ") + " |");
         return "\n\n" + out.join("\n") + "\n\n";
       }
+      if ((tag === "UL" || tag === "OL") && !ctx.inTable) {
+        const isOl = tag === "OL";
+        const startNum = isOl ? (parseInt(n.getAttribute("start") || "1", 10) || 1) : 1;
+        const items = [];
+        let idx = 0;
+        for (const li of Array.from(n.children)) {
+          if (li.tagName.toUpperCase() !== "LI" || isHiddenInClipboard(li)) continue;
+          const bullet = isOl ? (startNum + idx) + ". " : "- ";
+          idx++;
+          const indent = "  ".repeat(ctx.listDepth);
+          let liTxt = "";
+          for (const ch of li.childNodes) liTxt += walk(ch, { listDepth: ctx.listDepth + 1, inTable: false, root: ctx.root });
+          const cleaned = liTxt.trim().replace(/\n{3,}/g, "\n\n");
+          if (cleaned) items.push(indent + bullet + cleaned.replace(/\n/g, "\n" + indent + "  "));
+        }
+        if (!items.length) return "";
+        return (ctx.listDepth === 0 ? "\n\n" : "\n") + items.join("\n") + (ctx.listDepth === 0 ? "\n\n" : "");
+      }
+
       let inner = "";
-      for (const c of n.childNodes) inner += walk(c);
-      if (/^H[1-6]$/.test(tag)) {
-        const t = inner.trim().replace(/\s*\n+\s*/g, " ");
+      for (const c of n.childNodes) inner += walk(c, ctx);
+      if (/^H[1-6]$/.test(tag) && !ctx.inTable) {
+        const t = inner.trim().replace(/[\s]{0,}\n+[\s]{0,}/g, " ");
         return t ? "\n\n" + "#".repeat(Number(tag[1])) + " " + t + "\n\n" : "";
       }
       if (tag === "A") {
         const href = cleanHref(n.getAttribute("href") || "");
         const t = inner.trim().replace(/\s+/g, " ");
-        if (!t && !href) return "";
         if (!href) return t;
-        return "[" + (t || href) + "](" + href + ")";
+        const lbl = (t || fallbackLabel(n, href)).replace(/\[/g, "\\[").replace(/\]/g, "\\]");
+        return "[" + lbl + "](" + href + ")";
       }
       if (tag === "STRONG" || tag === "B") return inner.trim() ? " **" + inner.trim() + "** " : "";
-      if (tag === "EM" || tag === "I") return inner.trim() ? " *" + inner.trim() + "* " : "";
-      if (tag === "LI") return "\n- " + inner.trim().replace(/\n+/g, "\n  ");
-      if (tag === "UL" || tag === "OL") return "\n" + inner + "\n";
-      if (tag === "BLOCKQUOTE") return "\n\n> " + inner.trim().replace(/\n/g, "\n> ") + "\n\n";
-      if (n.getAttribute("data-subtree") === "aimc" || tag === "SHARE-TURN-VIEWER") {
+      if (tag === "EM" || tag === "I") return inner.trim() ? " _" + inner.trim() + "_ " : "";
+      if (tag === "BLOCKQUOTE" && !ctx.inTable) return inner.trim() ? "\n\n> " + inner.trim().replace(/\n/g, "\n> ") + "\n\n" : "";
+      if (!ctx.inTable && n.matches && n.matches(TURN_SEL) && n !== ctx.root) {
         return "\n\n---\n\n" + inner.trim() + "\n\n";
       }
-      if (tag === "P" || tag === "DIV" || tag === "SECTION" || tag === "ARTICLE") return "\n\n" + inner.trim() + "\n\n";
+      if (!ctx.inTable && (tag === "P" || tag === "DIV" || tag === "SECTION" || tag === "ARTICLE")) return inner.trim() ? "\n\n" + inner.trim() + "\n\n" : "";
       return inner;
     }
-    return walk(doc.body || doc.documentElement).replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").replace(/^(---\n\n)+/, "").trim();
+    return walk(root, { listDepth: 0, inTable: false, root }).replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").replace(/^(---\n\n)+/, "").trim();
   }
+
+  async function loadClientTools() {
+    try {
+      const r = await fetch("/api/client-tools", { headers: authHeaders() });
+      if (!r.ok) return;
+      const d = await r.json();
+      f12ScriptText = d.f12_script || "";
+      bookmarkletUriText = d.bookmarklet_uri || "";
+      if (bookmarkletUriText) {
+        $("bookmarkletAnchor").setAttribute("href", bookmarkletUriText);
+      }
+    } catch {}
+  }
+
+  $("bookmarkletAnchor").addEventListener("click", ev => {
+    ev.preventDefault();
+    $("optDStatus").textContent = "Tip: Drag that button onto your browser's Bookmarks Bar (or click 'Copy Bookmarklet URL' / 'Copy F12 DevTools Console Script'), then click/paste it while viewing an open share.google or gemini.google.com tab!";
+  });
+
+  $("btnCopyF12").onclick = async () => {
+    if (!f12ScriptText) await loadClientTools();
+    if (!f12ScriptText) return;
+    await copyTextSafe(f12ScriptText);
+    $("btnCopyF12").textContent = "Copied F12 Console Script!";
+    setTimeout(() => { $("btnCopyF12").textContent = "Copy F12 DevTools Console Script"; }, 2200);
+  };
+
+  $("btnCopyBm").onclick = async () => {
+    if (!bookmarkletUriText) await loadClientTools();
+    if (!bookmarkletUriText) return;
+    await copyTextSafe(bookmarkletUriText);
+    $("btnCopyBm").textContent = "Copied Bookmarklet URL!";
+    setTimeout(() => { $("btnCopyBm").textContent = "Copy Bookmarklet URL"; }, 2200);
+  };
 
   async function initStatus() {
     const r = await fetch("/api/status");
@@ -351,6 +510,7 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
     if (st.auth_state === "local_no_auth") {
       $("authCard").classList.add("hidden");
       $("appMain").classList.remove("hidden");
+      await loadClientTools();
       return;
     }
     $("authCard").classList.remove("hidden");
@@ -379,6 +539,7 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
       $("authInput").value = "";
       $("authCard").classList.add("hidden");
       $("appMain").classList.remove("hidden");
+      await loadClientTools();
     };
   }
 
@@ -393,9 +554,25 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
       box.className = "card";
       box.style.marginBottom = "12px";
 
+      const branchLabel = (head.branch_total && head.branch_total > 1)
+        ? " [Branch " + head.branch_number + "/" + head.branch_total + "]"
+        : "";
+
       const title = document.createElement("div");
       title.style.fontWeight = "700";
-      title.textContent = "Thread " + (idx + 1) + " (" + grp.length + " link(s), head smstidx=" + head.smstidx + "): " + ((head.root_prompt || head.sid).slice(0, 100));
+      if (head.dead_error) {
+        title.textContent = "Thread " + (idx + 1) + " [DEAD / EXPIRED LINK]: " + (head.original_url || head.url);
+        box.appendChild(title);
+        const deadNote = document.createElement("div");
+        deadNote.className = "status err";
+        deadNote.textContent = "Hop-1 detected share.google/error (" + (head.error_location || "expired") + "). This dead link is recorded automatically — no paste needed.";
+        box.appendChild(deadNote);
+        threadMdStore[idx] = "> **[DEAD / EXPIRED SHARE LINK]** `" + (head.original_url || head.url) + "` redirected to `share.google/error`.\n";
+        host.appendChild(box);
+        return;
+      }
+
+      title.textContent = "Thread " + (idx + 1) + branchLabel + " (" + grp.length + " link(s), head smstidx=" + head.smstidx + "): " + ((head.root_prompt || head.sid).slice(0, 100));
       box.appendChild(title);
 
       const pills = document.createElement("div");
@@ -413,17 +590,34 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
       act.className = "row";
       const openLink = document.createElement("a");
       openLink.className = "btn primary";
-      openLink.href = head.url;
+      openLink.href = head.original_url || head.url;
       openLink.target = "_blank";
       openLink.rel = "noopener noreferrer";
       openLink.textContent = "1. Open Head Link (" + head.sid + ")";
       act.appendChild(openLink);
+      const fileInput = document.createElement("input");
+      fileInput.type = "file";
+      fileInput.accept = ".md,.txt,.markdown";
+      fileInput.className = "hidden";
+      const loadBtn = document.createElement("button");
+      loadBtn.type = "button";
+      loadBtn.textContent = "Load Downloaded .md File";
+      loadBtn.onclick = () => fileInput.click();
+      fileInput.onchange = async () => {
+        const f = fileInput.files && fileInput.files[0];
+        if (!f) return;
+        const txt = await f.text();
+        ta.value = txt;
+        evaluateTurns(txt);
+      };
+      act.appendChild(loadBtn);
+      act.appendChild(fileInput);
       box.appendChild(act);
 
       const ta = document.createElement("textarea");
       ta.className = "paste-zone";
       ta.rows = 4;
-      ta.placeholder = "2. Click here and press Paste (Ctrl+V / Paste) after copying the opened page...";
+      ta.placeholder = "2. Click here and press Paste (Ctrl+V) after copying the opened page (Ctrl+A -> Ctrl+C) or running the Option D F12 Console Script...";
       const stat = document.createElement("div");
       stat.className = "hint";
 
@@ -471,6 +665,7 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
     $("resultSection").classList.remove("hidden");
     $("resultSummary").textContent =
       "File: " + res.zip_name + " | Clean threads: " + res.clean_count + "/" + res.total_threads +
+      " | Dead links: " + (res.dead_count || 0) +
       " | Unwrapped /goto citations: " + res.unwrapped_goto_count;
     $("mdPreview").textContent = res.preview_markdown || "";
     if (navigator.canShare) $("btnShare").classList.remove("hidden");
@@ -509,7 +704,7 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
   };
   $("btnCopyMd").onclick = async () => {
     if (!currentResult) return;
-    await navigator.clipboard.writeText(currentResult.preview_markdown || "");
+    await copyTextSafe(currentResult.preview_markdown || "");
     $("btnCopyMd").textContent = "Copied!";
     setTimeout(() => { $("btnCopyMd").textContent = "Copy Combined Markdown"; }, 1800);
   };
@@ -528,7 +723,7 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
       $("mainStatus").textContent = data.error || "Inspection failed.";
       return;
     }
-    $("mainStatus").textContent = "Collapsed " + data.metas.length + " link(s) into " + data.groups.length + " cumulative head thread(s).";
+    $("mainStatus").textContent = "Collapsed " + data.metas.length + " link(s) into " + data.groups.length + " thread/branch card(s).";
     renderSmartPasteCards(data.metas, data.groups);
   };
 
@@ -553,7 +748,7 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
         $("mainStatus").className = "status err";
         $("mainStatus").textContent =
           "Datacenter IP hit Google /sorry/ on thread(s) " + data.captcha_threads.join(", ") +
-          ". Configure Option A (RESIDENTIAL_PROXY_URL / PLAYWRIGHT_CDP_URL), run Option B on residential IP, or complete those thread(s) via Smart-Paste below:";
+          ". Configure Option A (RESIDENTIAL_PROXY_URL / PLAYWRIGHT_CDP_URL), run Option B on residential IP, or complete those thread(s) via Option C Smart-Paste / Option D F12 Console below:";
         if (data.metas && data.groups) renderSmartPasteCards(data.metas, data.groups);
       } else {
         $("mainStatus").textContent = "Done! Extracted " + data.clean_count + "/" + data.total_threads + " thread(s) cleanly.";
@@ -567,7 +762,7 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
     const pasted = currentGroups.map((_, idx) => (threadMdStore[idx] || "").trim());
     if (pasted.some(x => !x)) {
       $("mainStatus").className = "status err";
-      $("mainStatus").textContent = "Paste each thread card before building the bundle.";
+      $("mainStatus").textContent = "Paste each live thread card before building the bundle.";
       return;
     }
     $("btnFinalize").disabled = true;
@@ -658,6 +853,18 @@ class WebHandler(http.server.BaseHTTPRequestHandler):
         if path == "/api/status":
             self._send_json(200, {"ok": True, "auth_state": _auth_state(), "mode": _detect_mode()})
             return
+        if path == "/api/client-tools":
+            if not self._require_auth():
+                return
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "f12_script": core.get_f12_console_script(),
+                    "bookmarklet_uri": core.build_bookmarklet_uri(),
+                },
+            )
+            return
         m = re.match(r"^/api/download/([a-f0-9]{24})/(zip|md)$", path)
         if m:
             if not self._require_auth():
@@ -674,7 +881,8 @@ class WebHandler(http.server.BaseHTTPRequestHandler):
             if not fpath.startswith(EXPORT_ROOT + os.sep) or not os.path.isfile(fpath):
                 self._send_json(404, {"error": "File unavailable."})
                 return
-            data = open(fpath, "rb").read()
+            with open(fpath, "rb") as f:
+                data = f.read()
             safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", fname)
             self.send_response(200)
             self._send_security_headers()
@@ -781,20 +989,39 @@ class WebHandler(http.server.BaseHTTPRequestHandler):
                     if not core.SID_RE.match(sid):
                         self._send_json(400, {"error": "Invalid share ID in group metadata."})
                         return
-                    url = f"https://gemini.google.com/share/{sid}" if kind == "gemini" else f"https://share.google/aimode/{sid}"
+                    short_host = str(item.get("short_host") or "")
+                    if kind == "gemini":
+                        # FIX-05: Never rewrite opaque g.co/gemini/share/<ID> tokens to 404 gemini.google.com URLs
+                        cand_url = str(item.get("url") or "")
+                        if cand_url.startswith("https://gemini.google.com/share/") and core.SID_RE.match(cand_url.rsplit("/", 1)[-1]):
+                            url = cand_url
+                        elif short_host == "g.co":
+                            url = f"https://g.co/gemini/share/{sid}"
+                        else:
+                            url = f"https://gemini.google.com/share/{sid}"
+                        orig_url = f"https://g.co/gemini/share/{sid}" if short_host == "g.co" else url
+                    else:
+                        url = f"https://share.google/aimode/{sid}"
+                        orig_url = url
                     clean_grp.append({
                         "kind": kind,
+                        "short_host": short_host,
                         "sid": sid,
                         "url": url,
+                        "original_url": orig_url,
                         "smstidx": int(item.get("smstidx", -1)),
-                        "turn_prompt": str(item.get("turn_prompt") or "")[:400],
-                        "root_prompt": str(item.get("root_prompt") or "")[:400],
+                        "turn_prompt": str(item.get("turn_prompt") or "")[:500],
+                        "root_prompt": str(item.get("root_prompt") or "")[:500],
+                        "dead_error": bool(item.get("dead_error")),
+                        "error_location": str(item.get("error_location") or "")[:200],
+                        "branch_number": int(item.get("branch_number") or 1),
+                        "branch_total": int(item.get("branch_total") or 1),
                     })
                 sanitized_groups.append(clean_grp)
                 thread_mds.append(core.format_thread_markdown(idx, clean_grp, md))
             job_dir = _new_job_dir()
             res = core.write_export_bundle(job_dir, metas, sanitized_groups, thread_mds, unwrap_goto=True)
-            res["clean_count"] = len(sanitized_groups)
+            res["clean_count"] = sum(1 for g in sanitized_groups if not g[-1].get("dead_error"))
             res["total_threads"] = len(sanitized_groups)
             res["captcha_threads"] = []
             self._send_json(200, _register_bundle(res))
@@ -817,7 +1044,7 @@ def main() -> int:
         _LOCAL_NO_AUTH = True
     srv = http.server.ThreadingHTTPServer((args.host, args.port), WebHandler)
     mode = _detect_mode()
-    print(f"[google-cant-read-google web] Listening on http://{args.host}:{args.port} | {mode['label']} | auth={_auth_state()}")
+    print(f"[google-cant-read-google web v2] Listening on http://{args.host}:{args.port} | {mode['label']} | auth={_auth_state()}")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

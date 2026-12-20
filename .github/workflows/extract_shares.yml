@@ -22,6 +22,15 @@ on:
         required: false
         default: false
         type: boolean
+      write_step_summary:
+        description: "Write Markdown preview to Actions Step Summary (auto = private repos only; prevents public-fork leaks)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - "true"
+          - "false"
 
 permissions:
   contents: read
@@ -44,12 +53,14 @@ jobs:
         env:
           SHARE_LINKS_RAW: ${{ inputs.links }}
           FORCE_EVERY: ${{ inputs.force_every_link }}
+          WRITE_STEP_SUMMARY: ${{ inputs.write_step_summary || 'auto' }}
+          REPO_IS_PRIVATE: ${{ github.event.repository.private }}
           RESIDENTIAL_PROXY_URL: ${{ secrets.RESIDENTIAL_PROXY_URL }}
           PLAYWRIGHT_CDP_URL: ${{ secrets.PLAYWRIGHT_CDP_URL }}
         run: |
           EXTRA_FLAG=""
           if [ "$FORCE_EVERY" = "true" ]; then EXTRA_FLAG="--force-every-link"; fi
-          python extract_shares.py --out-dir exports $EXTRA_FLAG
+          python extract_shares.py --out-dir exports --step-summary "$WRITE_STEP_SUMMARY" $EXTRA_FLAG
       - name: Upload Topic-Named Markdown & ZIP Artifact (7-day retention, never committed to git)
         uses: actions/upload-artifact@v4
         with:
