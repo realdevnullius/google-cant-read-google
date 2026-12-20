@@ -931,7 +931,6 @@ async def run_batch_to_dir(
     eff_cdp = (cdp_url or os.environ.get("PLAYWRIGHT_CDP_URL") or "").strip()
     eff_proxy_raw = (proxy_url or os.environ.get("RESIDENTIAL_PROXY_URL") or "").strip()
     proxy_cfg = parse_proxy_config(eff_proxy_raw) if eff_proxy_raw else None
-    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     thread_mds: list[str] = []
     captcha_threads: list[int] = []
@@ -970,19 +969,18 @@ async def run_batch_to_dir(
                 aimode_ctx = direct_ctx
             else:
                 direct_browser = await p.chromium.launch(headless=True, args=["--disable-blink-features=AutomationControlled"])
-                direct_ctx = await direct_browser.new_context(viewport={"width": 1440, "height": 900}, user_agent=ua)
+                direct_ctx = await direct_browser.new_context(viewport={"width": 1440, "height": 900})
                 if eff_cdp:
                     print(f"[Option A] Connecting remote browser for share.google/aimode via CDP ({redact_url(eff_cdp)})")
                     if eff_cdp.startswith(("ws://", "wss://")) and "playwright" in eff_cdp.lower():
                         aimode_remote_browser = await p.chromium.connect(eff_cdp)
                     else:
                         aimode_remote_browser = await p.chromium.connect_over_cdp(eff_cdp)
-                    aimode_ctx = await aimode_remote_browser.new_context(viewport={"width": 1440, "height": 900}, user_agent=ua)
+                    aimode_ctx = await aimode_remote_browser.new_context(viewport={"width": 1440, "height": 900})
                 elif proxy_cfg:
                     print(f"[Option A] Routing share.google/aimode Hop-2 loads via residential proxy ({redact_url(eff_proxy_raw)})")
                     aimode_ctx = await direct_browser.new_context(
                         viewport={"width": 1440, "height": 900},
-                        user_agent=ua,
                         proxy=proxy_cfg,
                     )
                 else:

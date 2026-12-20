@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.parse
 import urllib.request
 from unittest import mock
@@ -377,6 +378,136 @@ class TestExtractorV2(unittest.TestCase):
         self.assertNotIn("*/", f12)
         self.assertNotIn("/*", urllib.parse.unquote(uri))
         self.assertNotIn("*/", urllib.parse.unquote(uri))
+
+    def test_no_stale_chrome131_user_agent_override(self):
+        with open(os.path.join(ROOT, "extract_shares.py"), "r", encoding="utf-8") as f:
+            self.assertNotIn("Chrome/131.0.0.0", f.read())
+        with open(os.path.join(ROOT, "AI_Mode_Cloud_Batch.ipynb"), "r", encoding="utf-8") as f:
+            self.assertNotIn("Chrome/131.0.0.0", f.read())
+
+        seen_kwargs = []
+
+        class _FakeCtx:
+            async def close(self):
+                pass
+
+        class _FakeBrowser:
+            async def new_context(self, **kw):
+                seen_kwargs.append(kw)
+                return _FakeCtx()
+
+            async def close(self):
+                pass
+
+        class _FakeChromium:
+            async def launch(self, **kw):
+                return _FakeBrowser()
+
+        class _FakePW:
+            chromium = _FakeChromium()
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+        async def _fake_render(ctx, item, headed=False, target_turn_idx=None, extra_scroll_rounds=0):
+            return True, "Sample reply", 1
+
+        tmp = tempfile.mkdtemp()
+        try:
+            sh0 = make_shmd("Prompt text", "")
+            table = {
+                "https://www.google.com/share.google?q=aimode/uaCheck01": (301, f"https://www.google.com/search?udm=50&smstidx=0&shmd={sh0}"),
+            }
+            fake_pw_mod = mock.MagicMock(async_playwright=lambda: _FakePW())
+            with (
+                mock.patch.object(core, "_hop1_location_with_status", side_effect=lambda u: table.get(u, (0, ""))),
+                mock.patch.object(core, "render_markdown", side_effect=_fake_render),
+                mock.patch.dict(sys.modules, {"playwright": mock.MagicMock(), "playwright.async_api": fake_pw_mod}),
+            ):
+                asyncio.run(core.run_batch_to_dir("https://share.google/aimode/uaCheck01", tmp, unwrap_goto=False))
+            self.assertGreaterEqual(len(seen_kwargs), 1)
+            for kw in seen_kwargs:
+                self.assertNotIn("user_agent", kw)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_web_app_bind_error_and_headed_gating(self):
+        self.assertIn("cardKeyFor(", web_app.INDEX_HTML)
+        self.assertNotIn("threadMdStore[idx]", web_app.INDEX_HTML)
+
+        # Occupied port returns clean exit code 2 with friendly error instead of traceback
+        busy = http.server.ThreadingHTTPServer(("127.0.0.1", 0), web_app.WebHandler)
+        busy_port = busy.server_address[1]
+        old_state = (web_app._LOCAL_NO_AUTH, web_app._ALLOW_HEADED, web_app._DEFAULT_HEADED)
+        err_buf = io.StringIO()
+        try:
+            with (
+                mock.patch.object(sys, "argv", ["web_app.py", "--host", "127.0.0.1", "--port", str(busy_port), "--local-no-auth"]),
+                contextlib.redirect_stderr(err_buf),
+            ):
+                rc = web_app.main()
+            self.assertEqual(rc, 2)
+            self.assertIn("[ERROR] Could not bind", err_buf.getvalue())
+            self.assertIn("8765", err_buf.getvalue())
+        finally:
+            busy.server_close()
+            web_app._LOCAL_NO_AUTH, web_app._ALLOW_HEADED, web_app._DEFAULT_HEADED = old_state
+
+        # Verify allow_headed gating on /api/status and /api/extract
+        seen_headed = []
+
+        async def _fake_batch(raw_text, job_dir, force_every_link=False, headed=False):
+            seen_headed.append(headed)
+            return None
+
+        old_state = (web_app._LOCAL_NO_AUTH, web_app._ALLOW_HEADED, web_app._DEFAULT_HEADED)
+        web_app._LOCAL_NO_AUTH = True
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), web_app.WebHandler)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            with mock.patch.object(core, "run_batch_to_dir", side_effect=_fake_batch):
+                web_app._ALLOW_HEADED = False
+                web_app._DEFAULT_HEADED = False
+                st = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=5).read())
+                self.assertFalse(st["allow_headed"])
+                self.assertFalse(st["default_headed"])
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/extract",
+                    data=json.dumps({"raw_text": "none", "headed": True}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req, timeout=5)
+                self.assertEqual(ctx.exception.code, 400)
+                ctx.exception.close()
+
+                web_app._ALLOW_HEADED = True
+                web_app._DEFAULT_HEADED = True
+                st2 = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=5).read())
+                self.assertTrue(st2["allow_headed"])
+                self.assertTrue(st2["default_headed"])
+                req2 = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/extract",
+                    data=json.dumps({"raw_text": "none", "headed": True}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx2:
+                    urllib.request.urlopen(req2, timeout=5)
+                self.assertEqual(ctx2.exception.code, 400)
+                ctx2.exception.close()
+
+            self.assertEqual(seen_headed, [False, True])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            web_app._LOCAL_NO_AUTH, web_app._ALLOW_HEADED, web_app._DEFAULT_HEADED = old_state
 
 
 if __name__ == "__main__":
