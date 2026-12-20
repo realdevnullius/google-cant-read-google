@@ -63,14 +63,14 @@ docker run -p 8080:8080 \
   gcrg-web
 ```
 
-- **Google Colab:** Click **Open in Colab** at the top, paste your links, and hit Play.
+- **Google Colab:** Click **Open in Colab** at the top, paste your links, and hit Play. Because Colab VMs run on GCP datacenter IPs, `share.google/aimode` Hop-2 loads require `RESIDENTIAL_PROXY_URL` or `PLAYWRIGHT_CDP_URL` in Colab Secrets (`key` icon) — otherwise Colab collapses your batch via Hop 1 and gives you a 1-click Option D `F12` Console script button instead of auto-downloading empty CAPTCHA-stub ZIPs.
 - **GitHub Actions:** Run the **Extract Google Share Links** workflow manually (`Actions` tab). On public forks, private prompts and URLs are automatically kept out of the public Step Summary.
 
 ---
 
 ## Teaching AI Studio Not to Hallucinate Unread Links
 
-Drop [`AI_STUDIO_PROMPT.md`](./AI_STUDIO_PROMPT.md) into your AI Studio system instructions so it checks Hop-1 `shmd` prompts first, admits immediately when `/sorry/` blocks Hop 2 instead of guessing, and reads every turn once you attach the `.md` export.
+Drop [`AI_STUDIO_PROMPT.md`](./AI_STUDIO_PROMPT.md) into your AI Studio system instructions (works in both standard AI Studio chat and shell-enabled agents). It stops the model from guessing from prompt titles or CAPTCHA-stub `.md` attachments, enforces honest Hop-1/Hop-2 checks, and steers users to `$0.00` zero-CAPTCHA extraction modes (`F12`/bookmarklet, local residential IP, or Smart-Paste).
 
 ## Tests
 

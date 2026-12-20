@@ -32,7 +32,7 @@ import urllib.request
 import zipfile
 
 SID_RE = re.compile(r"^[A-Za-z0-9_-]{6,80}$")
-GOTO_URL_RE = re.compile(r"https://(?:www\.)?google\.com/goto\?url=[A-Za-z0-9_%+-]+(?:=[A-Za-z0-9_%+-]*)?")
+GOTO_URL_RE = re.compile(r"https://(?:www\.)?google\.com/goto\?url=[A-Za-z0-9_%+=-]+(?:&[A-Za-z0-9_%+=-]+)*")
 
 SCROLL_AND_MEASURE_JS = r"""async () => {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -319,12 +319,45 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def get_f12_console_script() -> str:
-    here = os.path.dirname(os.path.abspath(__file__))
+    here = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
     bm_path = os.path.join(here, "bookmarklet.js")
     if os.path.isfile(bm_path):
         with open(bm_path, "r", encoding="utf-8") as f:
             return f.read()
-    return f"console.log( ({DOM_TO_MD_JS})(-1).markdown );"
+    return (
+        "(async function () {\n"
+        '  "use strict";\n'
+        f"  var scrollFn = ({SCROLL_AND_MEASURE_JS});\n"
+        f"  var domFn = ({DOM_TO_MD_JS});\n"
+        "  for (var i = 0; i < 5; i++) {\n"
+        "    await scrollFn();\n"
+        "  }\n"
+        "  var res = domFn(-1);\n"
+        '  var bodyMd = (res && res.markdown) ? String(res.markdown) : "";\n'
+        "  var turnCount = (res && res.turnCount) ? res.turnCount : 0;\n"
+        '  var ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19) + "Z";\n'
+        '  var titleSlug = (document.title || "ai_mode_export").replace(/[^A-Za-z0-9_-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 44) || "ai_mode_export";\n'
+        '  var gotoMatches = bodyMd.match(/https:\\/\\/(?:www\\.)?google\\.com\\/goto\\?url=[^\\s)\\]>"]+/g) || [];\n'
+        '  var header = "# Google Share In-Tab Export (" + ts + ")\\n"\n'
+        '    + "- **Source URL:** " + location.href + "\\n"\n'
+        '    + "- **Title:** " + (document.title || "") + "\\n"\n'
+        '    + "- **Visible turn containers:** " + turnCount + "\\n"\n'
+        '    + "- **Captured `/goto` citations:** " + gotoMatches.length + "\\n\\n---\\n\\n";\n'
+        '  var fullMd = header + bodyMd + "\\n";\n'
+        '  var fname = titleSlug + "_" + ts + ".md";\n'
+        '  var blob = new Blob([fullMd], { type: "text/markdown;charset=utf-8" });\n'
+        "  var dlUrl = URL.createObjectURL(blob);\n"
+        '  var a = document.createElement("a");\n'
+        "  a.href = dlUrl;\n"
+        "  a.download = fname;\n"
+        "  document.body.appendChild(a);\n"
+        "  a.click();\n"
+        "  a.remove();\n"
+        "  setTimeout(function () { URL.revokeObjectURL(dlUrl); }, 30000);\n"
+        '  console.log("[google-cant-read-google] Auto-downloaded " + fname + " (" + fullMd.length + " chars, " + turnCount + " turn container(s), " + gotoMatches.length + " /goto citation(s)).");\n'
+        "  return { filename: fname, chars: fullMd.length, turns: turnCount, gotoCitations: gotoMatches.length };\n"
+        "})();"
+    )
 
 
 def build_bookmarklet_uri() -> str:
@@ -590,15 +623,21 @@ def inspect_and_group_links(raw_text: str, force_every_link: bool = False) -> tu
         metas = list(pool.map(lambda t: inspect_target(t[0], t[1]), targets))
 
     groups: list[list[dict]] = []
+    group_branch_nums: list[int] = []
     root_branch_counts: dict[str, int] = {}
 
     for m in metas:
         if m.get("dead_error"):
-            groups.append([m])
+            groups.append([dict(m)])
+            group_branch_nums.append(1)
+            continue
+        if force_every_link:
+            groups.append([dict(m, forced_separate=True)])
+            group_branch_nums.append(1)
             continue
         placed = False
         norm_root = normalize_prompt_key(m.get("root_prompt", ""))
-        if not force_every_link and m["kind"] == "aimode" and m["smstidx"] >= 0 and norm_root:
+        if m["kind"] == "aimode" and m["smstidx"] >= 0 and norm_root:
             for grp in groups:
                 if (
                     not grp[0].get("dead_error")
@@ -607,32 +646,35 @@ def inspect_and_group_links(raw_text: str, force_every_link: bool = False) -> tu
                     and normalize_prompt_key(grp[0].get("root_prompt", "")) == norm_root
                     and all(x["smstidx"] != m["smstidx"] for x in grp)
                 ):
-                    grp.append(m)
+                    grp.append(dict(m))
                     placed = True
                     break
         if not placed:
-            if norm_root and m["kind"] == "aimode" and m["smstidx"] >= 0 and not force_every_link:
+            b_num = 1
+            item_copy = dict(m)
+            if norm_root and m["kind"] == "aimode" and m["smstidx"] >= 0:
                 b_num = root_branch_counts.get(norm_root, 0) + 1
                 root_branch_counts[norm_root] = b_num
-                m = dict(m, branch_number=b_num, fork_smstidx=m["smstidx"] if b_num > 1 else None)
-            groups.append([m])
+                item_copy = dict(item_copy, branch_number=b_num, fork_smstidx=m["smstidx"] if b_num > 1 else None)
+            groups.append([item_copy])
+            group_branch_nums.append(b_num)
 
-    root_totals: dict[str, int] = {}
-    for grp in groups:
-        if len(grp) > 1 and all(x["smstidx"] >= 0 for x in grp):
-            grp.sort(key=lambda x: x["smstidx"])
-        nr = normalize_prompt_key(grp[0].get("root_prompt", ""))
-        if grp[0]["kind"] == "aimode" and not grp[0].get("dead_error") and nr:
-            root_totals[nr] = root_totals.get(nr, 0) + 1
+    if not force_every_link:
+        root_totals: dict[str, int] = {}
+        for grp in groups:
+            if len(grp) > 1 and all(x["smstidx"] >= 0 for x in grp):
+                grp.sort(key=lambda x: x["smstidx"])
+            nr = normalize_prompt_key(grp[0].get("root_prompt", ""))
+            if grp[0]["kind"] == "aimode" and not grp[0].get("dead_error") and nr:
+                root_totals[nr] = root_totals.get(nr, 0) + 1
 
-    for grp in groups:
-        nr = normalize_prompt_key(grp[0].get("root_prompt", ""))
-        total_b = root_totals.get(nr, 1)
-        if total_b > 1:
-            b_idx = grp[0].get("branch_number", 1)
-            for item in grp:
-                item["branch_number"] = b_idx
-                item["branch_total"] = total_b
+        for grp, b_idx in zip(groups, group_branch_nums):
+            nr = normalize_prompt_key(grp[0].get("root_prompt", ""))
+            total_b = root_totals.get(nr, 1)
+            if total_b > 1:
+                for item in grp:
+                    item["branch_number"] = b_idx
+                    item["branch_total"] = total_b
 
     return metas, groups
 
@@ -731,7 +773,7 @@ def format_thread_markdown(
             f"{(head_md or '').strip()}\n"
         )
     present = {x["smstidx"] for x in grp if x["smstidx"] >= 0}
-    missing = [i for i in range(head["smstidx"] + 1) if i not in present] if head["smstidx"] > 0 else []
+    missing = [i for i in range(head["smstidx"] + 1) if i not in present] if (head["smstidx"] > 0 and not head.get("forced_separate")) else []
     branch_total = int(head.get("branch_total") or 1)
     branch_num = int(head.get("branch_number") or 1)
     branch_badge = f" [Branch {branch_num}/{branch_total}]" if branch_total > 1 else ""
@@ -784,6 +826,7 @@ def write_export_bundle(
     thread_markdowns: list[str],
     unwrap_goto: bool = True,
     step_summary_mode: str = "auto",
+    captcha_threads: list[int] | None = None,
 ) -> dict:
     os.makedirs(out_dir, exist_ok=True)
     ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d_%H%M%S")
@@ -791,9 +834,11 @@ def write_export_bundle(
     lead_source = (live_groups[0][0] if live_groups else groups[0][0])
     lead_slug = make_slug(lead_source.get("root_prompt") or lead_source.get("sid") or "share_export")
     dead_count = sum(1 for m in metas if m.get("dead_error"))
+    captcha_count = len(captcha_threads or [])
+    cap_suffix = f" | CAPTCHA-blocked threads: {captcha_count}" if captcha_count > 0 else ""
     sections = [
         f"# Google Share Batch Export ({ts} UTC)\n\n"
-        f"Links pasted: {len(metas)} | Distinct threads/branches: {len(groups)} | Dead/expired links: {dead_count}\n"
+        f"Links pasted: {len(metas)} | Distinct threads/branches: {len(groups)} | Dead/expired links: {dead_count}{cap_suffix}\n"
     ]
     written_md_paths: list[str] = []
     total_unwrapped = 0
@@ -832,7 +877,13 @@ def write_export_bundle(
     if gh_sum and do_write_sum:
         with open(gh_sum, "a", encoding="utf-8") as f:
             f.write(f"### Google Share Export (`{public_safe_artifact}`)\n")
-            f.write(f"- **Links pasted:** {len(metas)} | **Threads/branches:** {len(groups)} | **Dead links:** {dead_count} | **Unwrapped `/goto` citations:** {total_unwrapped}\n")
+            sum_cap = f" | **CAPTCHA-blocked:** {captcha_count}" if captcha_count > 0 else ""
+            f.write(f"- **Links pasted:** {len(metas)} | **Threads/branches:** {len(groups)} | **Dead links:** {dead_count}{sum_cap} | **Unwrapped `/goto` citations:** {total_unwrapped}\n")
+            if captcha_count > 0:
+                f.write(
+                    f"- **Warning:** Google `/sorry/` CAPTCHA blocked {captcha_count} thread(s) on this runner IP. "
+                    "Configure `RESIDENTIAL_PROXY_URL` / `PLAYWRIGHT_CDP_URL`, use `runner_mode: self-hosted`, or extract locally / via `bookmarklet.js`.\n"
+                )
             if include_private_details:
                 for i, grp in enumerate(groups, 1):
                     h = grp[-1]
@@ -999,12 +1050,26 @@ async def run_batch_to_dir(
                     except Exception:
                         pass
 
-    res = write_export_bundle(out_dir, metas, groups, thread_mds, unwrap_goto=unwrap_goto, step_summary_mode=step_summary_mode)
+    res = write_export_bundle(
+        out_dir,
+        metas,
+        groups,
+        thread_mds,
+        unwrap_goto=unwrap_goto,
+        step_summary_mode=step_summary_mode,
+        captcha_threads=captcha_threads,
+    )
+    live_threads = sum(1 for g in groups if not g[-1].get("dead_error"))
+    clean_count = max(0, live_threads - len(captcha_threads))
+    all_captcha_blocked = live_threads > 0 and len(captcha_threads) == live_threads
     res["captcha_threads"] = captcha_threads
-    res["clean_count"] = len(groups) - len(captcha_threads)
+    res["live_threads"] = live_threads
+    res["clean_count"] = clean_count
     res["total_threads"] = len(groups)
+    res["all_captcha_blocked"] = all_captcha_blocked
+    res["groups"] = groups
     print(
-        f"DONE ({res['clean_count']}/{len(groups)} threads clean, {len(captcha_threads)} CAPTCHA, "
+        f"DONE ({res['clean_count']}/{live_threads} live threads clean, {len(captcha_threads)} CAPTCHA, "
         f"{res['dead_count']} dead, {res['unwrapped_goto_count']} /goto citations unwrapped) -> {res['combined_path']} | ZIP -> {res['zip_path']}"
     )
     return res
@@ -1021,6 +1086,7 @@ def main() -> int:
     ap.add_argument("--cdp-url", default="", help="Option A remote Scraping Browser CDP/WS endpoint (else PLAYWRIGHT_CDP_URL).")
     ap.add_argument("--no-unwrap-goto", action="store_true", help="Skip unwrapping google.com/goto?url=CAES... redirect links.")
     ap.add_argument("--step-summary", default=os.environ.get("WRITE_STEP_SUMMARY", "auto"), choices=["auto", "true", "false"], help="GitHub Step Summary privacy mode.")
+    ap.add_argument("--allow-captcha-stub", action="store_true", help="Exit 0 even if every live thread was blocked by Google /sorry/ CAPTCHA.")
     ap.add_argument("--print-f12-script", action="store_true", help="Print the Option D F12 DevTools Console JavaScript extractor and exit.")
     ap.add_argument("--print-bookmarklet", action="store_true", help="Print the Option D javascript:... bookmarklet URI and exit.")
     args = ap.parse_args()
@@ -1050,7 +1116,21 @@ def main() -> int:
             step_summary_mode=args.step_summary,
         )
     )
-    return 0 if res else 1
+    if not res:
+        return 1
+    if res.get("all_captcha_blocked") and not args.allow_captcha_stub:
+        print(
+            "[ERROR] All live thread(s) were blocked by Google /sorry/ CAPTCHA on Hop 2 — only stub error Markdown was written.\n"
+            "Use one of these paths instead:\n"
+            "  - Option B (home/residential IP): run locally (add --headed if challenged) and leave --force-every-link OFF.\n"
+            "  - Option D ($0.00, fastest): open each cumulative head link in your browser and paste bookmarklet.js into F12 -> Console.\n"
+            "  - Option C ($0.00 Smart-Paste): use web_app.py or offline aimode_cloud_extractor_widget.html.\n"
+            "  - Option A (cloud IP): set RESIDENTIAL_PROXY_URL or PLAYWRIGHT_CDP_URL.\n"
+            "(Pass --allow-captcha-stub to exit 0 anyway.)",
+            file=sys.stderr,
+        )
+        return 3
+    return 0
 
 
 if __name__ == "__main__":

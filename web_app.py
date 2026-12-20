@@ -155,8 +155,10 @@ def _register_bundle(res: dict) -> dict:
         "unwrapped_goto_count": res.get("unwrapped_goto_count", 0),
         "dead_count": res.get("dead_count", 0),
         "captcha_threads": res.get("captcha_threads", []),
+        "live_threads": res.get("live_threads", res.get("total_threads", 0)),
         "clean_count": res.get("clean_count", 0),
         "total_threads": res.get("total_threads", 0),
+        "all_captcha_blocked": bool(res.get("all_captcha_blocked", False)),
         "preview_markdown": combined_text,
     }
 
@@ -743,15 +745,25 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
         $("mainStatus").textContent = data.error || "Extraction failed.";
         return;
       }
-      showResult(data);
-      if (data.captcha_threads && data.captcha_threads.length > 0) {
+      if (data.all_captcha_blocked) {
+        currentResult = null;
+        $("resultSection").classList.add("hidden");
+        $("mainStatus").className = "status err";
+        $("mainStatus").textContent =
+          "Hop-2 answer bodies were blocked by Google /sorry/ CAPTCHA on all " + (data.live_threads || data.captcha_threads.length) +
+          " live thread(s) from this IP. No empty stub bundle was presented for download. " +
+          "Configure Option A (RESIDENTIAL_PROXY_URL / PLAYWRIGHT_CDP_URL), run Option B on your home residential IP, or finish using the collapsed head card(s) below with Option C Smart-Paste / Option D F12 Console:";
+        if (data.metas && data.groups) renderSmartPasteCards(data.metas, data.groups);
+      } else if (data.captcha_threads && data.captcha_threads.length > 0) {
+        showResult(data);
         $("mainStatus").className = "status err";
         $("mainStatus").textContent =
           "Datacenter IP hit Google /sorry/ on thread(s) " + data.captcha_threads.join(", ") +
           ". Configure Option A (RESIDENTIAL_PROXY_URL / PLAYWRIGHT_CDP_URL), run Option B on residential IP, or complete those thread(s) via Option C Smart-Paste / Option D F12 Console below:";
         if (data.metas && data.groups) renderSmartPasteCards(data.metas, data.groups);
       } else {
-        $("mainStatus").textContent = "Done! Extracted " + data.clean_count + "/" + data.total_threads + " thread(s) cleanly.";
+        showResult(data);
+        $("mainStatus").textContent = "Done! Extracted " + data.clean_count + "/" + (data.live_threads || data.total_threads) + " live thread(s) cleanly.";
       }
     } finally {
       $("btnAuto").disabled = false;
