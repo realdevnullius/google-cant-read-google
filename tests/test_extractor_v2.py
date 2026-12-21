@@ -7,6 +7,7 @@ import base64
 import contextlib
 import gzip
 import http.server
+import importlib.util
 import io
 import json
 import os
@@ -26,6 +27,21 @@ if ROOT not in sys.path:
 
 import extract_shares as core
 import web_app
+
+
+def _has_playwright_chromium() -> bool:
+    if importlib.util.find_spec("playwright") is None:
+        return False
+    try:
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as p:
+            return os.path.isfile(p.chromium.executable_path)
+    except Exception:
+        return False
+
+
+_HAS_PLAYWRIGHT = _has_playwright_chromium()
 
 
 def _varint(n: int) -> bytes:
@@ -593,6 +609,7 @@ class TestExtractorV2(unittest.TestCase):
         finally:
             shutil.rmtree(tmp_cache_dir, ignore_errors=True)
 
+    @unittest.skipUnless(_HAS_PLAYWRIGHT, "Playwright + Chromium not installed (stdlib-only environment)")
     def test_real_playwright_dom_shadow_display_contents_tgqphd_and_trusted_types(self):
         from playwright.async_api import async_playwright
 
@@ -704,6 +721,7 @@ class TestExtractorV2(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    @unittest.skipUnless(_HAS_PLAYWRIGHT, "Playwright + Chromium not installed (stdlib-only environment)")
     def test_real_playwright_virtualized_turns_unmount_harvest_and_batch_modal(self):
         from playwright.async_api import async_playwright
 
@@ -803,6 +821,7 @@ class TestExtractorV2(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    @unittest.skipUnless(_HAS_PLAYWRIGHT, "Playwright + Chromium not installed (stdlib-only environment)")
     def test_empty_soft_block_and_gemini_no_fake_unverified_warning(self):
         from playwright.async_api import async_playwright
 
@@ -873,6 +892,7 @@ class TestExtractorV2(unittest.TestCase):
             srv.server_close()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    @unittest.skipUnless(_HAS_PLAYWRIGHT, "Playwright + Chromium not installed (stdlib-only environment)")
     def test_real_playwright_cdp_attach_reuses_contexts0_cookies(self):
         import subprocess
         import time
@@ -1016,7 +1036,7 @@ class TestExtractorV2(unittest.TestCase):
         port = srv.server_address[1]
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
-            # Test /api/parse-file on MHTML
+            # Test /api/parse-file on MHTML (both Playwright server-side Markdown and stdlib-only HTML fallback)
             parse_req = urllib.request.Request(
                 f"http://127.0.0.1:{port}/api/parse-file",
                 data=json.dumps(
@@ -1027,7 +1047,18 @@ class TestExtractorV2(unittest.TestCase):
             )
             parsed_resp = json.loads(urllib.request.urlopen(parse_req, timeout=15).read())
             self.assertTrue(parsed_resp["ok"])
-            self.assertIn("## MHTML Rechtspraak Titel", parsed_resp["markdown"])
+            if _HAS_PLAYWRIGHT:
+                self.assertIn("## MHTML Rechtspraak Titel", parsed_resp["markdown"])
+                with mock.patch.object(
+                    core, "convert_single_saved_html_to_markdown", side_effect=RuntimeError("stdlib-only fallback")
+                ):
+                    parsed_fb = json.loads(urllib.request.urlopen(parse_req, timeout=5).read())
+                self.assertTrue(parsed_fb["ok"])
+                self.assertEqual(parsed_fb["markdown"], "")
+                self.assertIn("MHTML Rechtspraak Titel", parsed_fb["html"])
+            else:
+                self.assertEqual(parsed_resp["markdown"], "")
+                self.assertIn("MHTML Rechtspraak Titel", parsed_resp["html"])
 
             # Test non-RuntimeError exception cleanup (no leaked job_* dirs!)
             before_dirs = set(os.listdir(web_app.EXPORT_ROOT))
