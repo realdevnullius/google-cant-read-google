@@ -3,34 +3,63 @@
 """Extension-free Universal Web App for google-cant-read-google (v2).
 
 Works in every stock browser (Edge, Chrome, Chromium, Opera, Firefox, Safari, Android, iOS)
-with zero browser extensions, combining all 4 extraction modes:
+with zero browser extensions, combining all extraction modes:
+  - Local Real Browser (--attach-browser): Attaches over local CDP to installed Microsoft Edge / Chrome (contexts[0] persistent cookies).
   - Option A (Public Cloud): Headless extraction via RESIDENTIAL_PROXY_URL or PLAYWRIGHT_CDP_URL.
-  - Option B ($0.00 Self-Hosted Residential): Direct headless extraction via home IP + Cloudflare Tunnel / Tailscale Funnel.
-  - Option C ($0.00 Universal Browser Smart-Paste): Hop-1 shmd collapses pasted links into head cards (<1s);
-    user copies the opened head page ( or pastes F12 Console output ) into an inert DOMParser -> Markdown + server-side
-    google.com/goto?url=CAES... unwrapping -> .md + .zip download / native mobile share.
-  - Option D ($0.00 Zero-CAPTCHA In-Tab F12 DevTools Console Script & 1-Click Bookmarklet): Runs directly inside an
-    open share.google/aimode or gemini.google.com/share tab, auto-scrolls all lazy turns, and auto-downloads the complete .md file (zero clipboard cut-offs).
+  - Option B ($0.00 Self-Hosted Residential): Direct extraction via home IP + Cloudflare Tunnel / Tailscale Funnel (async job polling prevents 100s HTTP 524 timeouts).
+  - Option C ($0.00 Universal Browser Smart-Paste & .mhtml/.html Import): Hop-1 shmd collapses pasted links into head cards (<1s);
+    converts pasted HTML or saved .md/.mhtml/.html files + unwraps google.*/goto?url=CAES... citations -> .md + .zip download / mobile share.
+  - Option D ($0.00 Zero-CAPTCHA In-Tab F12 Console / Snippet / Bookmarklet & www.google.com Batch Modal).
 """
-import argparse, asyncio, hashlib, hmac, http.server, json, os, re, secrets, shutil, sys, tempfile, threading, time, urllib.parse
+import argparse, asyncio, base64, hashlib, hmac, http.server, inspect, json, os, re, secrets, shutil, sys, tempfile, threading, time, urllib.parse
 import extract_shares as core
 
 JOB_ID_RE = re.compile(r"^[a-f0-9]{24}$")
-MAX_BODY_BYTES = 12 * 1024 * 1024
+MAX_BODY_BYTES = 20 * 1024 * 1024
 JOB_TTL_SEC = 1800
 MAX_JOBS = 25
+MAX_ASYNC_TASKS = 40
 
 EXPORT_ROOT = os.path.realpath(tempfile.mkdtemp(prefix="gcrg_web_exports_"))
-AUTH_STORE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".gcrg_auth_v1.json")
+
+
+def _fallback_auth_store_path() -> str:
+    fb_dir = os.path.join(tempfile.gettempdir(), "gcrg_data")
+    os.makedirs(fb_dir, mode=0o700, exist_ok=True)
+    return os.path.join(fb_dir, ".gcrg_auth_v1.json")
+
+
+def _resolve_auth_store_path(base_dir: str | None = None, env_data_dir: str | None = None) -> str:
+    data_dir = (env_data_dir if env_data_dir is not None else os.environ.get("GCRG_DATA_DIR", "")).strip()
+    if data_dir:
+        try:
+            os.makedirs(data_dir, mode=0o700, exist_ok=True)
+            if os.access(data_dir, os.W_OK):
+                return os.path.join(data_dir, ".gcrg_auth_v1.json")
+        except OSError:
+            pass
+    here = base_dir if base_dir is not None else os.path.dirname(os.path.abspath(__file__))
+    cand = os.path.join(here, ".gcrg_auth_v1.json")
+    if os.path.isfile(cand) and os.access(cand, os.R_OK):
+        return cand
+    if os.path.isdir(here) and os.access(here, os.W_OK):
+        return cand
+    return _fallback_auth_store_path()
+
+
+AUTH_STORE_PATH = _resolve_auth_store_path()
 SESSION_SECRET = secrets.token_bytes(32)
 TOKEN_TTL_SEC = 12 * 3600
 
 _LOCK = threading.Lock()
 _HEADED_LOCK = threading.Lock()
 _JOBS: dict[str, dict] = {}
+_ASYNC_TASKS: dict[str, dict] = {}
 _LOCAL_NO_AUTH = False
 _ALLOW_HEADED = False
 _DEFAULT_HEADED = False
+_DEFAULT_ATTACH_BROWSER = False
+_CDP_PORT = 9222
 
 
 def _detect_mode() -> dict:
@@ -40,6 +69,8 @@ def _detect_mode() -> dict:
         return {"code": "option_a_cdp", "label": "Option A: Cloud Remote Browser (CDP)", "endpoint": core.redact_url(cdp)}
     if prx:
         return {"code": "option_a_proxy", "label": "Option A: Cloud + Residential Proxy (aimode-only)", "endpoint": core.redact_url(prx)}
+    if _DEFAULT_ATTACH_BROWSER:
+        return {"code": "local_attach_cdp", "label": f"Local Real Edge/Chrome CDP (127.0.0.1:{_CDP_PORT})", "endpoint": f"http://127.0.0.1:{_CDP_PORT}"}
     return {"code": "option_b_or_paste", "label": "Option B: Direct Residential IP + Option C/D ($0.00)", "endpoint": "direct"}
 
 
@@ -89,12 +120,17 @@ def _verify_passcode(candidate: str) -> bool:
 
 
 def _claim_passcode(new_pw: str) -> bool:
+    global AUTH_STORE_PATH
     with _LOCK:
         if _env_passcode() or _load_claimed_auth():
             return False
         salt_hex = secrets.token_hex(16)
         payload = {"version": 1, "salt": salt_hex, "hash": _hash_passcode(new_pw, salt_hex), "claimed_at": int(time.time())}
-        fd = os.open(AUTH_STORE_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            fd = os.open(AUTH_STORE_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        except OSError:
+            AUTH_STORE_PATH = _fallback_auth_store_path()
+            fd = os.open(AUTH_STORE_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(payload, f)
         return True
@@ -136,6 +172,15 @@ def _prune_jobs_locked() -> None:
         if info and os.path.isdir(info["dir"]):
             shutil.rmtree(info["dir"], ignore_errors=True)
 
+    expired_tasks = [tid for tid, t in _ASYNC_TASKS.items() if now - t["created"] > JOB_TTL_SEC]
+    for tid in expired_tasks:
+        _ASYNC_TASKS.pop(tid, None)
+    while len(_ASYNC_TASKS) > MAX_ASYNC_TASKS:
+        done_ids = [tid for tid, t in _ASYNC_TASKS.items() if t["status"] != "running"]
+        pool = done_ids or list(_ASYNC_TASKS.keys())
+        oldest_t = min(pool, key=lambda k: _ASYNC_TASKS[k]["created"])
+        _ASYNC_TASKS.pop(oldest_t, None)
+
 
 def _register_bundle(res: dict) -> dict:
     jid = secrets.token_hex(12)
@@ -151,7 +196,7 @@ def _register_bundle(res: dict) -> dict:
             "zip_name": res["zip_name"],
         }
         _prune_jobs_locked()
-    return {
+    out = {
         "job_id": jid,
         "md_name": res["combined_name"],
         "zip_name": res["zip_name"],
@@ -162,8 +207,16 @@ def _register_bundle(res: dict) -> dict:
         "clean_count": res.get("clean_count", 0),
         "total_threads": res.get("total_threads", 0),
         "all_captcha_blocked": bool(res.get("all_captcha_blocked", False)),
+        "hop1_blocked_count": int(res.get("hop1_blocked_count", 0)),
         "preview_markdown": combined_text,
     }
+    if res.get("captcha_threads"):
+        if "metas" in res and "groups" in res:
+            out["metas"] = res["metas"]
+            out["groups"] = res["groups"]
+        if "clean_thread_markdowns" in res:
+            out["clean_thread_markdowns"] = res["clean_thread_markdowns"]
+    return out
 
 
 def _new_job_dir() -> str:
@@ -171,6 +224,107 @@ def _new_job_dir() -> str:
     if not d.startswith(EXPORT_ROOT + os.sep):
         raise RuntimeError("Invalid export directory")
     return d
+
+
+def _invoke_core_batch(
+    raw_text: str,
+    job_dir: str,
+    force: bool,
+    use_headed: bool,
+    use_attach: bool,
+    status_cb=None,
+) -> dict | None:
+    fn = core.run_batch_to_dir
+    kw: dict = {"force_every_link": force, "headed": use_headed}
+    try:
+        sig_target = fn.side_effect if callable(getattr(fn, "side_effect", None)) else fn
+        params = inspect.signature(sig_target).parameters
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    except Exception:
+        params, has_varkw = {}, False
+    if has_varkw or "attach_browser" in params:
+        kw["attach_browser"] = use_attach
+    if has_varkw or "cdp_port" in params:
+        kw["cdp_port"] = _CDP_PORT
+    if status_cb is not None and (has_varkw or "status_cb" in params):
+        kw["status_cb"] = status_cb
+
+    if use_headed or use_attach:
+        with _HEADED_LOCK:
+            return asyncio.run(fn(raw_text, job_dir, **kw))
+    return asyncio.run(fn(raw_text, job_dir, **kw))
+
+
+def _start_async_extract_task(raw_text: str, force: bool, use_headed: bool, use_attach: bool) -> str:
+    tid = secrets.token_hex(12)
+    with _LOCK:
+        _prune_jobs_locked()
+        _ASYNC_TASKS[tid] = {
+            "created": time.time(),
+            "status": "running",
+            "phase": "starting",
+            "message": "Starting Hop-1 link inspection...",
+            "waiting_human_action": False,
+            "result": None,
+            "error": None,
+            "http_code": 200,
+        }
+
+    def _status_cb(phase: str, message: str) -> None:
+        with _LOCK:
+            t = _ASYNC_TASKS.get(tid)
+            if t is not None:
+                t["phase"] = phase
+                t["message"] = message
+                t["waiting_human_action"] = phase == "waiting_human_action"
+
+    def _worker() -> None:
+        job_dir = _new_job_dir()
+        try:
+            res = _invoke_core_batch(raw_text, job_dir, force, use_headed, use_attach, status_cb=_status_cb)
+            if not res:
+                shutil.rmtree(job_dir, ignore_errors=True)
+                with _LOCK:
+                    t = _ASYNC_TASKS.get(tid)
+                    if t is not None:
+                        t["status"] = "error"
+                        t["http_code"] = 400
+                        t["error"] = "No valid share.google/aimode or gemini.google.com/share links found."
+                return
+            out = _register_bundle(res)
+            if res.get("captcha_threads") and "metas" not in out:
+                metas, groups = core.inspect_and_group_links(raw_text, force_every_link=force)
+                out["metas"] = metas
+                out["groups"] = groups
+            with _LOCK:
+                t = _ASYNC_TASKS.get(tid)
+                if t is not None:
+                    t["status"] = "done"
+                    t["phase"] = "done"
+                    t["waiting_human_action"] = False
+                    t["result"] = out
+                    t["http_code"] = 200
+        except (RuntimeError, ValueError) as exc:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            with _LOCK:
+                t = _ASYNC_TASKS.get(tid)
+                if t is not None:
+                    t["status"] = "error"
+                    t["waiting_human_action"] = False
+                    t["http_code"] = 503 if isinstance(exc, RuntimeError) else 400
+                    t["error"] = str(exc)
+        except Exception as exc:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            with _LOCK:
+                t = _ASYNC_TASKS.get(tid)
+                if t is not None:
+                    t["status"] = "error"
+                    t["waiting_human_action"] = False
+                    t["http_code"] = 500
+                    t["error"] = f"Extraction error: {exc}"
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return tid
 
 
 INDEX_HTML = r"""<!doctype html>
@@ -198,6 +352,7 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .hint{color:var(--muted);font-size:13px;margin:6px 0 0}
 .status{margin-top:10px;font-size:13px;color:#cbd5e1;white-space:pre-wrap}
 .status.err{color:#fca5a5}
+.status.warn{color:#fcd34d}
 .pills{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
 .pill{font-size:12px;padding:3px 8px;border-radius:4px;border:1px solid #374151;background:#030712;color:var(--muted);font-family:ui-monospace,monospace}
 .pill.hit{border-color:#059669;background:#064e3b;color:#d1fae5}
@@ -234,32 +389,35 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
       <label for="linksBox">1. Paste Google AI Mode or Gemini Share Links (or raw WhatsApp / Telegram dump)</label>
       <textarea id="linksBox" rows="5" placeholder="https://share.google/aimode/... or https://gemini.google.com/share/... or https://g.co/gemini/share/..."></textarea>
       <div class="row">
-        <button id="btnAuto" type="button" class="primary">Auto Extract (Option A / Option B Headless)</button>
-        <button id="btnInspect" type="button">Option C: $0.00 Browser Smart-Paste Mode</button>
+        <button id="btnAuto" type="button" class="primary">Auto Extract Batch</button>
+        <button id="btnInspect" type="button">Option C: $0.00 Browser Smart-Paste / File Mode</button>
         <label style="display:inline-flex;align-items:center;gap:6px;margin:0;font-weight:400;font-size:13px;color:var(--muted)">
           <input id="chkForce" type="checkbox"> Separate every link (skip smstidx grouping)
         </label>
+        <label id="attachWrap" class="hidden" style="display:inline-flex;align-items:center;gap:6px;margin:0;font-weight:400;font-size:13px;color:#a7f3d0">
+          <input id="chkAttach" type="checkbox"> Real Edge/Chrome CDP (persistent cookies, recommended)
+        </label>
         <label id="headedWrap" class="hidden" style="display:inline-flex;align-items:center;gap:6px;margin:0;font-weight:400;font-size:13px;color:var(--muted)">
-          <input id="chkHeaded" type="checkbox"> Visible Chrome window (persistent profile)
+          <input id="chkHeaded" type="checkbox"> Visible Playwright window (--headed)
         </label>
       </div>
       <div id="mainStatus" class="status"></div>
     </section>
 
     <section class="card">
-      <label>Option D: $0.00 Zero-CAPTCHA In-Tab F12 DevTools Console Paste &amp; 1-Click Bookmarklet</label>
-      <p class="hint">Already viewing a <code>share.google/aimode</code> or <code>gemini.google.com/share</code> page in your browser? Run Option D right inside that tab (auto-scrolls all 18+ lazy turns, preserves tables/code/citations, and <b>auto-downloads the complete <code>.md</code> file</b> straight to your Downloads folder with zero clipboard cut-offs):</p>
+      <label>Option D: $0.00 Zero-CAPTCHA In-Tab F12 Console / DevTools Snippet / Bookmarklet &amp; Same-Origin Batch Modal</label>
+      <p class="hint">Run Option D inside an open <code>share.google/aimode</code> or <code>gemini.google.com/share</code> tab to auto-scroll &amp; download its <code>.md</code> — <b>or</b> run it on <code>https://www.google.com</code> (or <code>google.nl</code>) to open the <b>Same-Origin Multi-Link Batch Modal</b> using your live browser cookies:</p>
       <div class="row">
-        <button id="btnCopyF12" type="button" class="primary">Copy F12 DevTools Console Script</button>
+        <button id="btnCopyF12" type="button" class="primary">Copy F12 Console / DevTools Snippet Script</button>
         <a id="bookmarkletAnchor" class="btn" href="#">Drag to Bookmarks Bar: AI Mode &rarr; .MD</a>
         <button id="btnCopyBm" type="button">Copy Bookmarklet URL</button>
       </div>
-      <div id="optDStatus" class="hint" style="margin-top:8px">F12 Console how-to: open the share link tab &rarr; press <code>F12</code> (or <code>Ctrl+Shift+J</code> / <code>Cmd+Option+J</code>) &rarr; Console &rarr; Paste &rarr; press <code>Enter</code>. <i>(First time in Chrome/Edge? Type <code>allow pasting</code> once if prompted.)</i></div>
+      <div id="optDStatus" class="hint" style="margin-top:8px">Tip: Save once in Edge/Chrome DevTools (<code>F12</code> &rarr; <b>Sources</b> &rarr; <b>Snippets</b> &rarr; <b>+ New snippet</b>) and run anytime with <code>Ctrl+Enter</code> — no size limits and no repeat <code>allow pasting</code> prompt.</div>
     </section>
 
     <section id="smartPasteSection" class="card hidden">
-      <h2 style="margin:0 0 6px;font-size:16px">2. Option C: Smart-Paste Cumulative Head Threads ($0.00, Zero Extensions)</h2>
-      <p class="hint" style="margin-bottom:14px">Hop-1 <code>shmd</code> collapsed your links into cumulative head cards below. For each live thread: tap <b>Open Head Link</b>, then either press <b>Select All &rarr; Copy</b> (<code>Ctrl+A</code> then <code>Ctrl+C</code>) and paste below — or click <b>Load Downloaded .md File</b> to import an F12 auto-downloaded <code>.md</code> without using the clipboard.</p>
+      <h2 style="margin:0 0 6px;font-size:16px">2. Option C: Smart-Paste or Load .md / .mhtml / .html Head Threads ($0.00, Zero Extensions)</h2>
+      <p class="hint" style="margin-bottom:14px">Hop-1 <code>shmd</code> collapsed your links into cumulative head cards below. Clean threads from partial runs are pre-filled automatically. For any remaining thread: open its head link and either press <b>Select All &rarr; Copy</b> (<code>Ctrl+A</code>, <code>Ctrl+C</code>) and paste below, or click <b>Load .md / .mhtml / .html File</b>.</p>
       <div id="threadCards"></div>
       <div class="row">
         <button id="btnFinalize" type="button" class="primary">Build Topic .md + .zip &amp; Unwrap /goto Citations</button>
@@ -297,11 +455,43 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
     return h;
   }
 
-  async function copyTextSafe(txt) {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      await navigator.clipboard.writeText(txt);
-      return;
+  async function safeJsonFetch(url, opts) {
+    const resp = await fetch(url, opts);
+    let data = {};
+    try {
+      data = await resp.json();
+    } catch {
+      data = { error: "Server returned HTTP " + resp.status + " (non-JSON response)." };
     }
+    return { resp, data };
+  }
+
+  function isGoogleHost(host) {
+    return /^(?:www\.)?google\.(?:com|[a-z]{2,3}|co\.[a-z]{2}|com\.[a-z]{2})$/i.test(String(host || ""));
+  }
+
+  function decodeHtmlEntities(str) {
+    if (!str) return "";
+    return String(str).replace(/&(?:#x([0-9a-fA-F]+)|#(\d+)|(quot|apos|amp|lt|gt));/gi, (m, hex, dec, named) => {
+      if (hex) { const cp = parseInt(hex, 16); return cp > 0 ? String.fromCodePoint(cp) : m; }
+      if (dec) { const cp = parseInt(dec, 10); return cp > 0 ? String.fromCodePoint(cp) : m; }
+      const low = String(named || "").toLowerCase();
+      if (low === "quot") return '"';
+      if (low === "apos") return "'";
+      if (low === "lt") return "<";
+      if (low === "gt") return ">";
+      if (low === "amp") return "&";
+      return m;
+    });
+  }
+
+  async function copyTextSafe(txt) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(txt);
+        return;
+      }
+    } catch {}
     const ta = document.createElement("textarea");
     ta.value = txt;
     document.body.appendChild(ta);
@@ -331,7 +521,49 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
   function htmlClipboardToMarkdown(rawHtml) {
     const doc = new DOMParser().parseFromString(rawHtml || "", "text/html");
     const SKIP = new Set(["SCRIPT","STYLE","NOSCRIPT","SVG","PATH","NAV","HEADER","FOOTER","FORM","IFRAME","OBJECT"]);
-    const TURN_SEL = 'div[data-subtree="aimc"], share-turn-viewer';
+    const TURN_SEL = 'share-turn-viewer, div[data-subtree="aimc"], .CKgc1d, .Eltaeb, [data-xid="aim-mars-turn-root"]';
+    const CHROME_NOISE_RE = /^(?:Shared\s*\/\s*\d+\s*files?|Use code with caution\.?)$/i;
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+    const citeMap = Object.create(null);
+    function scanJson(val, activeId) {
+      if (!val) return;
+      if (Array.isArray(val)) {
+        const ids = [], urls = [], titles = [];
+        for (const it of val) {
+          if (typeof it === "string") {
+            const s = it.trim();
+            if (UUID_RE.test(s)) ids.push(s.toLowerCase());
+            else if (/^https?:\/\//i.test(s)) urls.push(s);
+            else if (s.length > 1 && s.length < 180 && !/^[0-9a-f-]{20,}$/i.test(s)) titles.push(s);
+          }
+        }
+        let best = urls.find(u => { try { const p = new URL(u); return !(isGoogleHost(p.hostname) && p.pathname === "/goto"); } catch { return false; } }) || urls[0] || "";
+        const bind = ids.length ? ids : (activeId ? [activeId] : []);
+        if (best && bind.length) for (const id of bind) if (!citeMap[id]) citeMap[id] = { url: best, title: titles[0] || "" };
+        for (const it of val) if (it && typeof it === "object") scanJson(it, ids[0] || activeId || "");
+      } else if (typeof val === "object") {
+        let objId = "";
+        for (const [k, v] of Object.entries(val)) {
+          if (UUID_RE.test(k)) scanJson(v, k.toLowerCase());
+          else if (typeof v === "string" && UUID_RE.test(v.trim())) objId = v.trim().toLowerCase();
+        }
+        const cu = val.url || val.uri || val.href || "";
+        const uid = objId || activeId;
+        if (uid && typeof cu === "string" && /^https?:\/\//i.test(cu) && !citeMap[uid]) citeMap[uid] = { url: cu, title: typeof val.title === "string" ? val.title : "" };
+        for (const [k, v] of Object.entries(val)) if (v && typeof v === "object" && !UUID_RE.test(k)) scanJson(v, uid);
+      }
+    }
+    try {
+      const tw = doc.createTreeWalker(doc, 128, null);
+      let cm;
+      while ((cm = tw.nextNode())) {
+        const m = (cm.nodeValue || "").match(/^\s*TgQPHd\|([\s\S]+)$/);
+        if (!m) continue;
+        const dec = decodeHtmlEntities(m[1].trim());
+        try { scanJson(JSON.parse(dec), ""); } catch {}
+      }
+    } catch {}
 
     function isHiddenInClipboard(el) {
       if (!el || el.nodeType !== 1) return false;
@@ -348,21 +580,33 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
       try {
         const u = new URL(t, "https://www.google.com");
         if (!/^https?:$/i.test(u.protocol)) return "";
-        if ((u.hostname === "www.google.com" || u.hostname === "google.com") && u.pathname === "/url") {
-          return u.searchParams.get("q") || u.searchParams.get("url") || u.href;
+        if (isGoogleHost(u.hostname) && u.pathname === "/url") {
+          const target = u.searchParams.get("q") || u.searchParams.get("url") || "";
+          if (/^https?:\/\//i.test(target)) return target;
+          return u.href;
         }
         return u.href;
       } catch { return ""; }
     }
 
-    function fallbackLabel(n, href) {
+    function fallbackLabel(n, href, entry) {
+      if (entry && entry.title) return entry.title.replace(/\s+/g, " ").trim();
       const lbl = (n.getAttribute("aria-label") || n.getAttribute("title") || n.getAttribute("data-tooltip") || "").trim();
       if (lbl) return lbl.replace(/\s+/g, " ");
       try {
         const u = new URL(href);
-        if ((u.hostname === "www.google.com" || u.hostname === "google.com") && u.pathname === "/goto") return "source";
+        if (isGoogleHost(u.hostname) && (u.pathname === "/goto" || u.pathname === "/url")) return "source";
         return u.hostname.replace(/^www\./i, "") || "source";
       } catch { return "source"; }
+    }
+
+    function getUuid(n) {
+      if (!n || !n.getAttribute) return "";
+      const d = (n.getAttribute("data-uuid") || n.getAttribute("data-cid") || "").trim();
+      if (UUID_RE.test(d)) return d.toLowerCase();
+      const anc = n.closest && n.closest("[data-uuid]");
+      if (anc && UUID_RE.test((anc.getAttribute("data-uuid") || "").trim())) return anc.getAttribute("data-uuid").trim().toLowerCase();
+      return "";
     }
 
     function findLCA(nodes) {
@@ -380,11 +624,14 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
     const turnSets = [
       doc.querySelectorAll("share-turn-viewer"),
       doc.querySelectorAll('div[data-subtree="aimc"]'),
+      doc.querySelectorAll('.CKgc1d, [data-xid="pJN44d"] .Eltaeb, .Eltaeb'),
       doc.querySelectorAll('[data-subtree^="aim"]'),
     ];
     let root = null;
     for (const s of turnSets) {
-      if (s && s.length > 0) { root = findLCA(s); break; }
+      const vis = Array.from(s || []).filter(el => !isHiddenInClipboard(el));
+      const leaf = vis.filter(el => !vis.some(o => o !== el && el.contains(o)));
+      if (leaf.length > 0) { root = findLCA(leaf); break; }
     }
     if (!root) root = doc.body || doc.documentElement;
 
@@ -394,7 +641,10 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
       if (n.nodeType !== Node.ELEMENT_NODE) return "";
       const tag = n.tagName.toUpperCase();
       if (SKIP.has(tag) || isHiddenInClipboard(n)) return "";
-      if (tag === "BUTTON" && !n.querySelector("a[href]")) return "";
+      if ((tag === "DIV" || tag === "SPAN") && !n.querySelector("pre, code, table, a[href]") && CHROME_NOISE_RE.test((n.textContent || "").trim())) return "";
+      const uid = getUuid(n);
+      const cEntry = uid ? citeMap[uid] : null;
+      if (tag === "BUTTON" && !n.querySelector("a[href]") && !cEntry) return "";
 
       let tex = n.getAttribute("data-math") || "";
       if (!tex && (tag === "MATH" || (n.classList && n.classList.contains("katex")))) {
@@ -408,7 +658,7 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
       if (tag === "PRE") {
         const c = n.querySelector("code");
         const m = ((c && c.className) || "").match(/language-([a-z0-9_+-]+)/i);
-        const rawCode = (n.textContent || "").replace(/\n+$/, "");
+        let rawCode = ((c || n).textContent || "").replace(/\n+$/, "").replace(/\nUse code with caution\.?\s*$/i, "");
         if (ctx.inTable) return makeInlineCode(rawCode);
         const fence = makeFence(rawCode);
         return "\n\n" + fence + (m ? m[1] : "") + "\n" + rawCode + "\n" + fence + "\n\n";
@@ -416,6 +666,7 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
       if (tag === "CODE") return makeInlineCode(n.textContent || "");
       if (tag === "TABLE" && !ctx.inTable) {
         const trs = Array.from(n.querySelectorAll("tr")).filter(tr => tr.closest("table") === n);
+        const hasTh = trs.length > 0 && Array.from(trs[0].children).some(c => c.tagName && c.tagName.toUpperCase() === "TH");
         const rows = trs.map(tr =>
           Array.from(tr.children)
             .filter(c => c.tagName.toUpperCase() === "TH" || c.tagName.toUpperCase() === "TD")
@@ -428,9 +679,15 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
         if (!rows.length) return "";
         const w = Math.max(...rows.map(r => r.length));
         const pad = r => r.concat(Array(w - r.length).fill(""));
-        const hdr = pad(rows[0]);
-        const out = ["| " + hdr.join(" | ") + " |", "| " + hdr.map(() => "---").join(" | ") + " |"];
-        for (const r of rows.slice(1)) out.push("| " + pad(r).join(" | ") + " |");
+        const out = [];
+        if (rows.length === 1 && !hasTh) {
+          const sh = Array.from({length: w}, (_, i) => "Col " + (i + 1));
+          out.push("| " + sh.join(" | ") + " |", "| " + sh.map(() => "---").join(" | ") + " |", "| " + pad(rows[0]).join(" | ") + " |");
+        } else {
+          const hdr = pad(rows[0]);
+          out.push("| " + hdr.join(" | ") + " |", "| " + hdr.map(() => "---").join(" | ") + " |");
+          for (const r of rows.slice(1)) out.push("| " + pad(r).join(" | ") + " |");
+        }
         return "\n\n" + out.join("\n") + "\n\n";
       }
       if ((tag === "UL" || tag === "OL") && !ctx.inTable) {
@@ -453,37 +710,57 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
       }
 
       let inner = "";
-      for (const c of n.childNodes) inner += walk(c, ctx);
-      if (/^H[1-6]$/.test(tag) && !ctx.inTable) {
+      for (const c of n.childNodes) {
+        const chunk = walk(c, ctx);
+        if (chunk && inner && !/[\s(\[{"'`]$/.test(inner) && /^\[[^\]]+\]\(https?:\/\//.test(chunk) && c.nodeType === 1 && ((c.classList && c.classList.contains("WBgIic")) || getUuid(c))) {
+          inner += " " + chunk;
+        } else {
+          inner += chunk;
+        }
+      }
+      let hLevel = /^H[1-6]$/.test(tag) ? Number(tag[1]) : (n.getAttribute("role") === "heading" ? (parseInt(n.getAttribute("aria-level") || "3", 10) || 3) : 0);
+      if (hLevel < 0 || hLevel > 6) hLevel = 3;
+      if (hLevel > 0 && !ctx.inTable) {
         const t = inner.trim().replace(/[\s]{0,}\n+[\s]{0,}/g, " ");
-        return t ? "\n\n" + "#".repeat(Number(tag[1])) + " " + t + "\n\n" : "";
+        if (!t) return "";
+        return ctx.listDepth > 0 ? ("**" + t + "**\n") : ("\n\n" + "#".repeat(hLevel) + " " + t + "\n\n");
       }
       if (tag === "A") {
-        const href = cleanHref(n.getAttribute("href") || "");
+        const rawHref = cleanHref(n.getAttribute("href") || "");
+        const href = (cEntry && cEntry.url && (!rawHref || rawHref.includes("/goto?url="))) ? cEntry.url : rawHref;
         const t = inner.trim().replace(/\s+/g, " ");
         if (!href) return t;
-        const lbl = (t || fallbackLabel(n, href)).replace(/\[/g, "\\[").replace(/\]/g, "\\]");
+        const lbl = (t || fallbackLabel(n, href, cEntry)).replace(/\[/g, "\\[").replace(/\]/g, "\\]");
         return "[" + lbl + "](" + href + ")";
+      }
+      if (cEntry && cEntry.url && ((n.classList && n.classList.contains("WBgIic")) || n.hasAttribute("data-uuid")) && !n.querySelector("a[href]")) {
+        const lbl = (inner.trim() || fallbackLabel(n, cEntry.url, cEntry)).replace(/\[/g, "\\[").replace(/\]/g, "\\]");
+        return "[" + lbl + "](" + cEntry.url + ")";
       }
       if (tag === "STRONG" || tag === "B") return inner.trim() ? " **" + inner.trim() + "** " : "";
       if (tag === "EM" || tag === "I") return inner.trim() ? " _" + inner.trim() + "_ " : "";
       if (tag === "BLOCKQUOTE" && !ctx.inTable) return inner.trim() ? "\n\n> " + inner.trim().replace(/\n/g, "\n> ") + "\n\n" : "";
       if (!ctx.inTable && n.matches && n.matches(TURN_SEL) && n !== ctx.root) {
-        return "\n\n---\n\n" + inner.trim() + "\n\n";
+        return inner.trim() ? "\n\n---\n\n" + inner.trim() + "\n\n" : "";
       }
       if (!ctx.inTable && (tag === "P" || tag === "DIV" || tag === "SECTION" || tag === "ARTICLE")) return inner.trim() ? "\n\n" + inner.trim() + "\n\n" : "";
       return inner;
     }
-    return walk(root, { listDepth: 0, inTable: false, root }).replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").replace(/^(---\n\n)+/, "").trim();
+    return walk(root, { listDepth: 0, inTable: false, root })
+      .replace(/^\s*(?:Shared\s*\/\s*\d+\s*files?|Use code with caution\.?)\s*$/gim, "")
+      .replace(/[ \t]+\n/g, "\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim()
+      .replace(/^(?:---\n+)+/, "")
+      .trim();
   }
 
   async function loadClientTools() {
     try {
-      const r = await fetch("/api/client-tools", { headers: authHeaders() });
-      if (!r.ok) return;
-      const d = await r.json();
-      f12ScriptText = d.f12_script || "";
-      bookmarkletUriText = d.bookmarklet_uri || "";
+      const { resp, data } = await safeJsonFetch("/api/client-tools", { headers: authHeaders() });
+      if (!resp.ok) return;
+      f12ScriptText = data.f12_script || "";
+      bookmarkletUriText = data.bookmarklet_uri || "";
       if (bookmarkletUriText) {
         $("bookmarkletAnchor").setAttribute("href", bookmarkletUriText);
       }
@@ -492,15 +769,15 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
 
   $("bookmarkletAnchor").addEventListener("click", ev => {
     ev.preventDefault();
-    $("optDStatus").textContent = "Tip: Drag that button onto your browser's Bookmarks Bar (or click 'Copy Bookmarklet URL' / 'Copy F12 DevTools Console Script'), then click/paste it while viewing an open share.google or gemini.google.com tab!";
+    $("optDStatus").textContent = "Tip: Drag that button onto your Bookmarks Bar (or save the copied F12 script as a DevTools Snippet under Sources -> Snippets), then run it on an open share tab or on https://www.google.com for batch mode!";
   });
 
   $("btnCopyF12").onclick = async () => {
     if (!f12ScriptText) await loadClientTools();
     if (!f12ScriptText) return;
     await copyTextSafe(f12ScriptText);
-    $("btnCopyF12").textContent = "Copied F12 Console Script!";
-    setTimeout(() => { $("btnCopyF12").textContent = "Copy F12 DevTools Console Script"; }, 2200);
+    $("btnCopyF12").textContent = "Copied F12 / Snippet Script!";
+    setTimeout(() => { $("btnCopyF12").textContent = "Copy F12 Console / DevTools Snippet Script"; }, 2200);
   };
 
   $("btnCopyBm").onclick = async () => {
@@ -511,48 +788,67 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
     setTimeout(() => { $("btnCopyBm").textContent = "Copy Bookmarklet URL"; }, 2200);
   };
 
+  $("chkAttach").addEventListener("change", () => {
+    if ($("chkAttach").checked) $("chkHeaded").checked = false;
+  });
+  $("chkHeaded").addEventListener("change", () => {
+    if ($("chkHeaded").checked) $("chkAttach").checked = false;
+  });
+
   async function initStatus() {
-    const r = await fetch("/api/status");
-    const st = await r.json();
-    $("modeBadge").textContent = st.mode.label;
-    if (st.allow_headed) {
-      $("headedWrap").classList.remove("hidden");
-      $("chkHeaded").checked = Boolean(st.default_headed);
-    }
-    if (st.auth_state === "local_no_auth") {
-      $("authCard").classList.add("hidden");
-      $("appMain").classList.remove("hidden");
-      await loadClientTools();
-      return;
-    }
-    $("authCard").classList.remove("hidden");
-    const needsClaim = st.auth_state === "needs_claim";
-    $("authTitle").textContent = needsClaim ? "First-Run Setup: Claim Server Passcode" : "Unlock Extractor";
-    $("authDesc").textContent = needsClaim
-      ? "Set an admin passcode (8+ characters) to protect this server before sharing or exposing a tunnel. You can also set WEB_ACCESS_PASSCODE in your environment."
-      : "Enter your server passcode to access headless extraction and /goto citation unwrapping.";
-    $("authBtn").textContent = needsClaim ? "Claim Passcode & Unlock" : "Unlock";
-    $("authForm").onsubmit = async ev => {
-      ev.preventDefault();
-      $("authMsg").textContent = "";
-      const pw = $("authInput").value;
-      const ep = needsClaim ? "/api/auth/claim" : "/api/auth/login";
-      const resp = await fetch(ep, {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({passcode: pw})
-      });
-      const data = await resp.json();
+    try {
+      const { resp, data: st } = await safeJsonFetch("/api/status");
       if (!resp.ok) {
-        $("authMsg").textContent = data.error || "Authentication failed.";
+        $("modeBadge").textContent = "Server status error";
         return;
       }
-      authToken = data.token;
-      $("authInput").value = "";
-      $("authCard").classList.add("hidden");
-      $("appMain").classList.remove("hidden");
-      await loadClientTools();
-    };
+      $("modeBadge").textContent = st.mode.label;
+      if (st.allow_headed) {
+        $("attachWrap").classList.remove("hidden");
+        $("headedWrap").classList.remove("hidden");
+        $("chkAttach").checked = Boolean(st.default_attach_browser);
+        $("chkHeaded").checked = Boolean(st.default_headed && !st.default_attach_browser);
+      }
+      if (st.auth_state === "local_no_auth") {
+        $("authCard").classList.add("hidden");
+        $("appMain").classList.remove("hidden");
+        await loadClientTools();
+        return;
+      }
+      $("authCard").classList.remove("hidden");
+      const needsClaim = st.auth_state === "needs_claim";
+      $("authTitle").textContent = needsClaim ? "First-Run Setup: Claim Server Passcode" : "Unlock Extractor";
+      $("authDesc").textContent = needsClaim
+        ? "Set an admin passcode (8+ characters) to protect this server before sharing or exposing a tunnel. You can also set WEB_ACCESS_PASSCODE in your environment."
+        : "Enter your server passcode to access batch extraction and /goto citation unwrapping.";
+      $("authBtn").textContent = needsClaim ? "Claim Passcode & Unlock" : "Unlock";
+      $("authForm").onsubmit = async ev => {
+        ev.preventDefault();
+        $("authMsg").textContent = "";
+        try {
+          const pw = $("authInput").value;
+          const ep = needsClaim ? "/api/auth/claim" : "/api/auth/login";
+          const { resp: aResp, data } = await safeJsonFetch(ep, {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({passcode: pw})
+          });
+          if (!aResp.ok) {
+            $("authMsg").textContent = data.error || "Authentication failed.";
+            return;
+          }
+          authToken = data.token;
+          $("authInput").value = "";
+          $("authCard").classList.add("hidden");
+          $("appMain").classList.remove("hidden");
+          await loadClientTools();
+        } catch (err) {
+          $("authMsg").textContent = "Network error while authenticating: " + err.message;
+        }
+      };
+    } catch (err) {
+      $("modeBadge").textContent = "Connection error";
+    }
   }
 
   function cardKeyFor(grp) {
@@ -560,9 +856,20 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
     return String(head.sid || "") + ":" + String(head.smstidx == null ? -1 : head.smstidx) + ":" + String(head.branch_number || 1);
   }
 
-  function renderSmartPasteCards(metas, groups) {
+  function normalizeUnicodeProbe(s) {
+    return String(s || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  }
+
+  function renderSmartPasteCards(metas, groups, prefilledCleanMds) {
     currentMetas = metas;
     currentGroups = groups;
+    if (Array.isArray(prefilledCleanMds) && prefilledCleanMds.length === groups.length) {
+      groups.forEach((grp, idx) => {
+        if (prefilledCleanMds[idx] && prefilledCleanMds[idx].trim()) {
+          threadMdStore[cardKeyFor(grp)] = prefilledCleanMds[idx];
+        }
+      });
+    }
     const host = $("threadCards");
     host.replaceChildren();
     groups.forEach((grp, idx) => {
@@ -583,7 +890,7 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
         box.appendChild(title);
         const deadNote = document.createElement("div");
         deadNote.className = "status err";
-        deadNote.textContent = "Hop-1 detected share.google/error (" + (head.error_location || "expired") + "). This dead link is recorded automatically — no paste needed.";
+        deadNote.textContent = "Hop-1 detected share.google/error (" + (head.error_location || "expired") + "). Recorded automatically — no paste needed.";
         box.appendChild(deadNote);
         threadMdStore[cardKey] = "> **[DEAD / EXPIRED SHARE LINK]** `" + (head.original_url || head.url) + "` redirected to `share.google/error`.\n";
         host.appendChild(box);
@@ -613,17 +920,45 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
       openLink.rel = "noopener noreferrer";
       openLink.textContent = "1. Open Head Link (" + head.sid + ")";
       act.appendChild(openLink);
+
       const fileInput = document.createElement("input");
       fileInput.type = "file";
-      fileInput.accept = ".md,.txt,.markdown";
+      fileInput.accept = ".md,.txt,.markdown,.mhtml,.mht,.html,.htm";
       fileInput.className = "hidden";
       const loadBtn = document.createElement("button");
       loadBtn.type = "button";
-      loadBtn.textContent = "Load Downloaded .md File";
+      loadBtn.textContent = "Load .md / .mhtml / .html File";
       loadBtn.onclick = () => fileInput.click();
       fileInput.onchange = async () => {
         const f = fileInput.files && fileInput.files[0];
         if (!f) return;
+        const lowName = f.name.toLowerCase();
+        if (lowName.endsWith(".mhtml") || lowName.endsWith(".mht") || lowName.endsWith(".html") || lowName.endsWith(".htm")) {
+          stat.textContent = "Parsing saved " + f.name + "...";
+          try {
+            const buf = await f.arrayBuffer();
+            const bytes = new Uint8Array(buf);
+            let bin = "";
+            for (let i = 0; i < bytes.length; i += 8192) {
+              bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+            }
+            const { resp, data } = await safeJsonFetch("/api/parse-file", {
+              method: "POST",
+              headers: authHeaders({"Content-Type": "application/json"}),
+              body: JSON.stringify({ filename: f.name, content_b64: btoa(bin) })
+            });
+            if (!resp.ok) {
+              stat.textContent = "Failed to parse file: " + (data.error || resp.status);
+              return;
+            }
+            const parsedMd = data.markdown || (data.html ? htmlClipboardToMarkdown(data.html) : "");
+            ta.value = parsedMd;
+            evaluateTurns(parsedMd);
+          } catch (err) {
+            stat.textContent = "Error reading file: " + err.message;
+          }
+          return;
+        }
         const txt = await f.text();
         ta.value = txt;
         evaluateTurns(txt);
@@ -635,22 +970,31 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
       const ta = document.createElement("textarea");
       ta.className = "paste-zone";
       ta.rows = 4;
-      ta.placeholder = "2. Click here and press Paste (Ctrl+V) after copying the opened page (Ctrl+A -> Ctrl+C) or running the Option D F12 Console Script...";
+      ta.placeholder = "2. Click here and press Paste (Ctrl+V) after copying the opened page (Ctrl+A -> Ctrl+C) or load an Option D .md / saved .mhtml file...";
       const stat = document.createElement("div");
       stat.className = "hint";
 
       function evaluateTurns(md) {
         threadMdStore[cardKey] = md;
-        const norm = md.toLowerCase().replace(/[^a-z0-9\u00c0-\u024f]+/g, " ");
+        const norm = " " + normalizeUnicodeProbe(md) + " ";
         let hits = 0;
         pillEls.forEach(({item, el}) => {
-          const probe = (item.turn_prompt || "").toLowerCase().replace(/[^a-z0-9\u00c0-\u024f]+/g, " ").trim().slice(0, 38);
-          const ok = !probe || norm.includes(probe);
+          const isAimode = item.kind !== "gemini";
+          const probe = isAimode ? normalizeUnicodeProbe(item.turn_prompt || "").slice(0, 38) : "";
+          const ok = Boolean(md.trim()) && (!probe || norm.includes(probe));
           el.classList.toggle("hit", ok);
           if (ok) hits++;
         });
-        const gotoCount = (md.match(/https:\/\/(?:www\.)?google\.com\/goto\?url=/g) || []).length;
-        stat.textContent = "Captured " + md.length.toLocaleString() + " chars Markdown | Verified " + hits + "/" + grp.length + " turn prompt(s) | " + gotoCount + " /goto citation(s) queued for unwrap.";
+        const gotoCount = (md.match(/https:\/\/(?:www\.)?google\.[a-z.]+\/(?:goto\?url=|url\?(?:q|url)=CAES)/gi) || []).length;
+        const expectedTotalTurns = (head.kind !== "gemini" && head.smstidx >= 0) ? (head.smstidx + 1) : 1;
+        const hdrMatch = md.match(/Visible turn containers:\*\*\s*(\d+)/i);
+        const sepTurns = (md.match(/(?:^|\n)---\n/g) || []).length + (md.trim() ? 1 : 0);
+        const approxTurns = hdrMatch ? parseInt(hdrMatch[1], 10) : sepTurns;
+        let msg = "Captured " + md.length.toLocaleString() + " chars Markdown | Verified " + hits + "/" + grp.length + " pasted link prompt(s) | " + gotoCount + " /goto citation(s) queued for unwrap.";
+        if (expectedTotalTurns > grp.length && approxTurns > 0 && approxTurns < expectedTotalTurns) {
+          msg += " [Note: head smstidx=" + head.smstidx + " expects " + expectedTotalTurns + " turns (0.." + head.smstidx + "), ~" + approxTurns + " turn blocks detected — ensure earlier turns were scrolled before copying.]";
+        }
+        stat.textContent = msg;
       }
 
       ta.addEventListener("paste", ev => {
@@ -693,32 +1037,44 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
     const r = await fetch("/api/download/" + encodeURIComponent(currentResult.job_id) + "/" + kind, {
       headers: authHeaders()
     });
-    if (!r.ok) throw new Error("Download expired or unauthorized");
+    if (!r.ok) throw new Error("Download expired or unauthorized (HTTP " + r.status + ")");
     return await r.blob();
   }
 
   $("btnDlZip").onclick = async () => {
-    const b = await fetchDownloadBlob("zip");
-    const u = URL.createObjectURL(b);
-    const a = document.createElement("a");
-    a.href = u; a.download = currentResult.zip_name;
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(u), 30000);
+    try {
+      const b = await fetchDownloadBlob("zip");
+      const u = URL.createObjectURL(b);
+      const a = document.createElement("a");
+      a.href = u; a.download = currentResult.zip_name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(u), 30000);
+    } catch (err) {
+      $("mainStatus").className = "status err";
+      $("mainStatus").textContent = err.message;
+    }
   };
   $("btnDlMd").onclick = async () => {
-    const b = await fetchDownloadBlob("md");
-    const u = URL.createObjectURL(b);
-    const a = document.createElement("a");
-    a.href = u; a.download = currentResult.md_name;
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(u), 30000);
+    try {
+      const b = await fetchDownloadBlob("md");
+      const u = URL.createObjectURL(b);
+      const a = document.createElement("a");
+      a.href = u; a.download = currentResult.md_name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(u), 30000);
+    } catch (err) {
+      $("mainStatus").className = "status err";
+      $("mainStatus").textContent = err.message;
+    }
   };
   $("btnShare").onclick = async () => {
-    const b = await fetchDownloadBlob("zip");
-    const f = new File([b], currentResult.zip_name, {type: "application/zip"});
-    if (navigator.canShare && navigator.canShare({files: [f]})) {
-      await navigator.share({files: [f], title: currentResult.zip_name});
-    }
+    try {
+      const b = await fetchDownloadBlob("zip");
+      const f = new File([b], currentResult.zip_name, {type: "application/zip"});
+      if (navigator.canShare && navigator.canShare({files: [f]})) {
+        await navigator.share({files: [f], title: currentResult.zip_name});
+      }
+    } catch {}
   };
   $("btnCopyMd").onclick = async () => {
     if (!currentResult) return;
@@ -730,60 +1086,111 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
   $("btnInspect").onclick = async () => {
     $("mainStatus").className = "status";
     $("mainStatus").textContent = "Running Hop-1 shmd inspection (0 CAPTCHA risk)...";
-    const resp = await fetch("/api/inspect", {
-      method: "POST",
-      headers: authHeaders({"Content-Type": "application/json"}),
-      body: JSON.stringify({raw_text: $("linksBox").value, force_every_link: $("chkForce").checked})
-    });
-    const data = await resp.json();
-    if (!resp.ok) {
+    try {
+      const { resp, data } = await safeJsonFetch("/api/inspect", {
+        method: "POST",
+        headers: authHeaders({"Content-Type": "application/json"}),
+        body: JSON.stringify({raw_text: $("linksBox").value, force_every_link: $("chkForce").checked})
+      });
+      if (!resp.ok) {
+        $("mainStatus").className = "status err";
+        $("mainStatus").textContent = data.error || "Inspection failed.";
+        return;
+      }
+      const hop1Note = data.hop1_blocked_count ? (" (" + data.hop1_blocked_count + " link(s) hit Hop-1 rate-limit)") : "";
+      $("mainStatus").textContent = "Collapsed " + data.metas.length + " link(s) into " + data.groups.length + " thread/branch card(s)" + hop1Note + ".";
+      renderSmartPasteCards(data.metas, data.groups, null);
+    } catch (err) {
       $("mainStatus").className = "status err";
-      $("mainStatus").textContent = data.error || "Inspection failed.";
-      return;
+      $("mainStatus").textContent = "Network error during Hop-1 inspection: " + err.message;
     }
-    $("mainStatus").textContent = "Collapsed " + data.metas.length + " link(s) into " + data.groups.length + " thread/branch card(s).";
-    renderSmartPasteCards(data.metas, data.groups);
   };
+
+  function handleExtractCompletion(data) {
+    if (data.all_captcha_blocked) {
+      currentResult = null;
+      $("resultSection").classList.add("hidden");
+      $("mainStatus").className = "status err";
+      $("mainStatus").textContent =
+        "Hop-2 answer bodies were blocked by Google /sorry/ or soft-block on all " + (data.live_threads || data.captcha_threads.length) +
+        " live thread(s). No empty stub bundle was presented for download. " +
+        "Use 'Real Edge/Chrome CDP' (--attach-browser), Option D (F12 / Snippet on www.google.com for batch mode), Option C Smart-Paste below, or Option A (RESIDENTIAL_PROXY_URL / PLAYWRIGHT_CDP_URL).";
+      if (data.metas && data.groups) renderSmartPasteCards(data.metas, data.groups, data.clean_thread_markdowns);
+    } else if (data.captcha_threads && data.captcha_threads.length > 0) {
+      showResult(data);
+      $("mainStatus").className = "status warn";
+      $("mainStatus").textContent =
+        "Extracted " + data.clean_count + "/" + data.live_threads + " live thread(s) cleanly (pre-filled below!), while thread(s) " + data.captcha_threads.join(", ") +
+        " hit Google /sorry/ or soft-block. Paste or load only the remaining blocked thread(s) below and click Build!";
+      if (data.metas && data.groups) renderSmartPasteCards(data.metas, data.groups, data.clean_thread_markdowns);
+    } else {
+      showResult(data);
+      $("mainStatus").className = "status";
+      $("mainStatus").textContent = "Done! Extracted " + data.clean_count + "/" + (data.live_threads || data.total_threads) + " live thread(s) cleanly.";
+    }
+  }
 
   $("btnAuto").onclick = async () => {
     $("btnAuto").disabled = true;
     $("mainStatus").className = "status";
-    const useHeaded = !$("headedWrap").classList.contains("hidden") && $("chkHeaded").checked;
-    $("mainStatus").textContent = useHeaded
-      ? "Running Hop-1 shmd grouping + visible Chrome (persistent profile)..."
-      : "Running Hop-1 shmd grouping + headless Playwright extraction...";
+    const allowDesktop = !$("headedWrap").classList.contains("hidden");
+    const useAttach = allowDesktop && $("chkAttach").checked;
+    const useHeaded = allowDesktop && !useAttach && $("chkHeaded").checked;
+    $("mainStatus").textContent = useAttach
+      ? "Starting Hop-1 grouping + attaching to real desktop Edge/Chrome over local CDP..."
+      : (useHeaded
+        ? "Starting Hop-1 grouping + visible Playwright browser..."
+        : "Starting Hop-1 grouping + background Playwright extraction...");
     try {
-      const resp = await fetch("/api/extract", {
+      const { resp, data } = await safeJsonFetch("/api/extract", {
         method: "POST",
         headers: authHeaders({"Content-Type": "application/json"}),
-        body: JSON.stringify({raw_text: $("linksBox").value, force_every_link: $("chkForce").checked, headed: useHeaded})
+        body: JSON.stringify({
+          raw_text: $("linksBox").value,
+          force_every_link: $("chkForce").checked,
+          headed: useHeaded,
+          attach_browser: useAttach,
+          async: true
+        })
       });
-      const data = await resp.json();
       if (!resp.ok) {
         $("mainStatus").className = "status err";
         $("mainStatus").textContent = data.error || "Extraction failed.";
         return;
       }
-      if (data.all_captcha_blocked) {
-        currentResult = null;
-        $("resultSection").classList.add("hidden");
-        $("mainStatus").className = "status err";
-        $("mainStatus").textContent =
-          "Hop-2 answer bodies were blocked by Google /sorry/ CAPTCHA on all " + (data.live_threads || data.captcha_threads.length) +
-          " live thread(s) from this browser context. No empty stub bundle was presented for download. " +
-          "Try Option D (F12 Console / Bookmarklet in your open browser tab), Option B with visible Chrome (--headed), Option C Smart-Paste below, or Option A (RESIDENTIAL_PROXY_URL / PLAYWRIGHT_CDP_URL).";
-        if (data.metas && data.groups) renderSmartPasteCards(data.metas, data.groups);
-      } else if (data.captcha_threads && data.captcha_threads.length > 0) {
-        showResult(data);
-        $("mainStatus").className = "status err";
-        $("mainStatus").textContent =
-          "Datacenter IP or fresh headless context hit Google /sorry/ on thread(s) " + data.captcha_threads.join(", ") +
-          ". Complete those thread(s) via Option D (F12 Console / Bookmarklet), Option B (--headed), Option C Smart-Paste below, or Option A (RESIDENTIAL_PROXY_URL / PLAYWRIGHT_CDP_URL).";
-        if (data.metas && data.groups) renderSmartPasteCards(data.metas, data.groups);
-      } else {
-        showResult(data);
-        $("mainStatus").textContent = "Done! Extracted " + data.clean_count + "/" + (data.live_threads || data.total_threads) + " live thread(s) cleanly.";
+      if (!data.async || !data.task_id) {
+        handleExtractCompletion(data);
+        return;
       }
+      const taskId = data.task_id;
+      while (true) {
+        await new Promise(r => setTimeout(r, 1100));
+        const { resp: pResp, data: st } = await safeJsonFetch("/api/jobs/" + encodeURIComponent(taskId), {
+          headers: authHeaders()
+        });
+        if (!pResp.ok) {
+          $("mainStatus").className = "status err";
+          $("mainStatus").textContent = st.error || "Background job failed.";
+          return;
+        }
+        if (st.status === "running") {
+          $("mainStatus").className = st.waiting_human_action ? "status warn" : "status";
+          $("mainStatus").textContent = (st.waiting_human_action ? "[ACTION NEEDED] " : "[Running] ") + (st.message || "Extracting...");
+          continue;
+        }
+        if (st.status === "error") {
+          $("mainStatus").className = "status err";
+          $("mainStatus").textContent = st.error || "Extraction failed.";
+          return;
+        }
+        if (st.status === "done" && st.result) {
+          handleExtractCompletion(st.result);
+          return;
+        }
+      }
+    } catch (err) {
+      $("mainStatus").className = "status err";
+      $("mainStatus").textContent = "Network error during extraction: " + err.message;
     } finally {
       $("btnAuto").disabled = false;
     }
@@ -793,17 +1200,16 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
     const pasted = currentGroups.map(grp => (threadMdStore[cardKeyFor(grp)] || "").trim());
     if (pasted.some(x => !x)) {
       $("mainStatus").className = "status err";
-      $("mainStatus").textContent = "Paste each live thread card before building the bundle.";
+      $("mainStatus").textContent = "Complete every live thread card before building the bundle.";
       return;
     }
     $("btnFinalize").disabled = true;
     try {
-      const resp = await fetch("/api/finalize-paste", {
+      const { resp, data } = await safeJsonFetch("/api/finalize-paste", {
         method: "POST",
         headers: authHeaders({"Content-Type": "application/json"}),
         body: JSON.stringify({metas: currentMetas, groups: currentGroups, pasted_markdowns: pasted})
       });
-      const data = await resp.json();
       if (!resp.ok) {
         $("mainStatus").className = "status err";
         $("mainStatus").textContent = data.error || "Failed to build bundle.";
@@ -811,7 +1217,10 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
       }
       showResult(data);
       $("mainStatus").className = "status";
-      $("mainStatus").textContent = "Smart-Paste bundle built and " + data.unwrapped_goto_count + " /goto citation(s) unwrapped!";
+      $("mainStatus").textContent = "Bundle built and " + data.unwrapped_goto_count + " /goto citation(s) unwrapped!";
+    } catch (err) {
+      $("mainStatus").className = "status err";
+      $("mainStatus").textContent = "Network error while finalizing bundle: " + err.message;
     } finally {
       $("btnFinalize").disabled = false;
     }
@@ -826,7 +1235,7 @@ pre.preview{max-height:320px;overflow:auto;background:#030712;border:1px solid #
 
 
 class WebHandler(http.server.BaseHTTPRequestHandler):
-    server_version = "gcrg-web/2.0"
+    server_version = "gcrg-web/2.1"
 
     def log_message(self, fmt, *args):
         sys.stderr.write("[web] %s - %s\n" % (self.address_string(), fmt % args))
@@ -890,6 +1299,8 @@ class WebHandler(http.server.BaseHTTPRequestHandler):
                     "mode": _detect_mode(),
                     "allow_headed": _ALLOW_HEADED,
                     "default_headed": _DEFAULT_HEADED,
+                    "default_attach_browser": _DEFAULT_ATTACH_BROWSER,
+                    "cdp_port": _CDP_PORT,
                 },
             )
             return
@@ -902,6 +1313,32 @@ class WebHandler(http.server.BaseHTTPRequestHandler):
                     "ok": True,
                     "f12_script": core.get_f12_console_script(),
                     "bookmarklet_uri": core.build_bookmarklet_uri(),
+                },
+            )
+            return
+        m_task = re.match(r"^/api/jobs/([a-f0-9]{24})$", path)
+        if m_task:
+            if not self._require_auth():
+                return
+            tid = m_task.group(1)
+            with _LOCK:
+                _prune_jobs_locked()
+                task = dict(_ASYNC_TASKS[tid]) if tid in _ASYNC_TASKS else None
+            if not task:
+                self._send_json(404, {"error": "Task not found or expired."})
+                return
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "task_id": tid,
+                    "status": task["status"],
+                    "phase": task["phase"],
+                    "message": task["message"],
+                    "waiting_human_action": task["waiting_human_action"],
+                    "result": task["result"],
+                    "error": task["error"],
+                    "http_code": task["http_code"],
                 },
             )
             return
@@ -974,7 +1411,43 @@ class WebHandler(http.server.BaseHTTPRequestHandler):
             if not metas:
                 self._send_json(400, {"error": "No valid share.google/aimode or gemini.google.com/share links found."})
                 return
-            self._send_json(200, {"ok": True, "metas": metas, "groups": groups})
+            hop1_blocked = sum(1 for m in metas if m.get("hop1_blocked"))
+            self._send_json(200, {"ok": True, "metas": metas, "groups": groups, "hop1_blocked_count": hop1_blocked})
+            return
+
+        if path == "/api/parse-file":
+            if not self._require_auth():
+                return
+            body = self._read_json()
+            if body is None:
+                return
+            fname = str(body.get("filename") or "upload.mhtml")
+            b64 = str(body.get("content_b64") or "")
+            try:
+                raw_bytes = base64.b64decode(b64, validate=False)
+            except Exception:
+                self._send_json(400, {"error": "Invalid base64 file content."})
+                return
+            html_txt, src_url = core.extract_html_from_mhtml_or_html(raw_bytes, filename=fname)
+            if not html_txt.strip():
+                self._send_json(400, {"error": "No HTML document found inside uploaded file."})
+                return
+            md_txt = ""
+            turns = 0
+            try:
+                md_txt, turns = asyncio.run(core.convert_single_saved_html_to_markdown(html_txt, unwrap_goto=False))
+            except Exception:
+                md_txt = ""
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "markdown": md_txt,
+                    "html": "" if md_txt else html_txt,
+                    "turns": turns,
+                    "source_url": src_url,
+                },
+            )
             return
 
         if path == "/api/extract":
@@ -985,24 +1458,34 @@ class WebHandler(http.server.BaseHTTPRequestHandler):
                 return
             raw_text = str(body.get("raw_text") or "")
             force = bool(body.get("force_every_link"))
-            use_headed = bool(body.get("headed", _DEFAULT_HEADED)) if _ALLOW_HEADED else False
+            use_attach = bool(body.get("attach_browser", _DEFAULT_ATTACH_BROWSER)) if _ALLOW_HEADED else False
+            use_headed = (bool(body.get("headed", _DEFAULT_HEADED)) and not use_attach) if _ALLOW_HEADED else False
+            if bool(body.get("async")):
+                tid = _start_async_extract_task(raw_text, force, use_headed, use_attach)
+                self._send_json(202, {"ok": True, "async": True, "task_id": tid, "status": "running"})
+                return
+
             job_dir = _new_job_dir()
             try:
-                if use_headed:
-                    with _HEADED_LOCK:
-                        res = asyncio.run(core.run_batch_to_dir(raw_text, job_dir, force_every_link=force, headed=True))
-                else:
-                    res = asyncio.run(core.run_batch_to_dir(raw_text, job_dir, force_every_link=force, headed=False))
+                res = _invoke_core_batch(raw_text, job_dir, force, use_headed, use_attach)
             except RuntimeError as exc:
                 shutil.rmtree(job_dir, ignore_errors=True)
                 self._send_json(503, {"error": str(exc)})
+                return
+            except ValueError as exc:
+                shutil.rmtree(job_dir, ignore_errors=True)
+                self._send_json(400, {"error": str(exc)})
+                return
+            except Exception as exc:
+                shutil.rmtree(job_dir, ignore_errors=True)
+                self._send_json(500, {"error": f"Extraction error: {exc}"})
                 return
             if not res:
                 shutil.rmtree(job_dir, ignore_errors=True)
                 self._send_json(400, {"error": "No valid share.google/aimode or gemini.google.com/share links found."})
                 return
             out = _register_bundle(res)
-            if res.get("captcha_threads"):
+            if res.get("captcha_threads") and "metas" not in out:
                 metas, groups = core.inspect_and_group_links(raw_text, force_every_link=force)
                 out["metas"] = metas
                 out["groups"] = groups
@@ -1038,7 +1521,7 @@ class WebHandler(http.server.BaseHTTPRequestHandler):
                     if kind == "gemini":
                         # FIX-05: Never rewrite opaque g.co/gemini/share/<ID> tokens to 404 gemini.google.com URLs
                         cand_url = str(item.get("url") or "")
-                        if cand_url.startswith("https://gemini.google.com/share/") and core.SID_RE.match(cand_url.rsplit("/", 1)[-1]):
+                        if re.match(r"^https://gemini\.google\.com/(?:u/\d+/)?share/[A-Za-z0-9_-]{6,80}$", cand_url):
                             url = cand_url
                         elif short_host == "g.co":
                             url = f"https://g.co/gemini/share/{sid}"
@@ -1046,7 +1529,13 @@ class WebHandler(http.server.BaseHTTPRequestHandler):
                             url = f"https://gemini.google.com/share/{sid}"
                         orig_url = f"https://g.co/gemini/share/{sid}" if short_host == "g.co" else url
                     else:
-                        url = f"https://share.google/aimode/{sid}"
+                        cand_url = str(item.get("url") or "")
+                        try:
+                            p_cand = urllib.parse.urlsplit(cand_url)
+                            is_direct_udm50 = p_cand.scheme in ("http", "https") and bool(core.GOOGLE_HOST_RE.match(p_cand.hostname or "")) and p_cand.path == "/search"
+                        except Exception:
+                            is_direct_udm50 = False
+                        url = cand_url if is_direct_udm50 else f"https://share.google/aimode/{sid}"
                         orig_url = url
                     clean_grp.append({
                         "kind": kind,
@@ -1078,20 +1567,29 @@ class WebHandler(http.server.BaseHTTPRequestHandler):
 
 
 def main() -> int:
-    global _LOCAL_NO_AUTH, _ALLOW_HEADED, _DEFAULT_HEADED
+    global _LOCAL_NO_AUTH, _ALLOW_HEADED, _DEFAULT_HEADED, _DEFAULT_ATTACH_BROWSER, _CDP_PORT
     ap = argparse.ArgumentParser(description="Run universal extension-free web UI for google-cant-read-google.")
     ap.add_argument("--host", default=os.environ.get("HOST", "0.0.0.0"), help="Bind host (default 0.0.0.0 for Docker/Cloud Run; use 127.0.0.1 for local/tunnel).")
     ap.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8080")), help="Bind port (default 8080; use 8765 or 0 if busy/reserved).")
     ap.add_argument("--local-no-auth", action="store_true", help="Disable passcode prompt ONLY when bound strictly to 127.0.0.1 or ::1.")
-    ap.add_argument("--headed", action="store_true", help="Default to visible Chrome/Chromium with persistent profile (local desktop use).")
+    ap.add_argument("--attach-browser", action="store_true", help="Default to attaching to real installed Microsoft Edge / Chrome over local CDP (recommended on desktop).")
+    ap.add_argument("--cdp-port", type=int, default=int(os.environ.get("GCRG_CDP_PORT", "9222")), help="Local CDP port for --attach-browser (default 9222).")
+    ap.add_argument("--headed", action="store_true", help="Default to visible Edge/Chrome/Chromium with Playwright persistent profile.")
     args = ap.parse_args()
     if args.local_no_auth:
         if args.host not in ("127.0.0.1", "::1"):
             print("Refusing --local-no-auth on non-loopback host. Bind --host 127.0.0.1 or use passcode auth.", file=sys.stderr)
             return 2
         _LOCAL_NO_AUTH = True
-    _DEFAULT_HEADED = bool(args.headed)
-    _ALLOW_HEADED = bool(args.headed or args.local_no_auth)
+    if (args.headed or args.attach_browser) and args.host not in ("127.0.0.1", "::1", "localhost"):
+        print(
+            "[WARN] Interactive desktop browser mode (--headed / --attach-browser) enabled on a non-loopback host. Ensure a strong server passcode is set.",
+            file=sys.stderr,
+        )
+    _DEFAULT_ATTACH_BROWSER = bool(args.attach_browser)
+    _DEFAULT_HEADED = bool(args.headed and not args.attach_browser)
+    _CDP_PORT = int(args.cdp_port)
+    _ALLOW_HEADED = bool(args.headed or args.attach_browser or args.local_no_auth)
     try:
         srv = http.server.ThreadingHTTPServer((args.host, args.port), WebHandler)
     except OSError as exc:
@@ -1105,7 +1603,10 @@ def main() -> int:
         return 2
     bound_port = srv.server_address[1]
     mode = _detect_mode()
-    print(f"[google-cant-read-google web v2] Listening on http://{args.host}:{bound_port} | {mode['label']} | auth={_auth_state()} | headed={_DEFAULT_HEADED}")
+    print(
+        f"[google-cant-read-google web v2] Listening on http://{args.host}:{bound_port} | {mode['label']} "
+        f"| auth={_auth_state()} | attach_browser={_DEFAULT_ATTACH_BROWSER} | headed={_DEFAULT_HEADED}"
+    )
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
