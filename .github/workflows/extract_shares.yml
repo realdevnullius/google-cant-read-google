@@ -48,6 +48,9 @@ jobs:
         run: |
           pip install -q playwright
           playwright install chromium
+          if [ "$(uname -s)" = "Linux" ] && command -v sudo >/dev/null 2>&1; then
+            playwright install-deps chromium || true
+          fi
       - name: Extract Share Links to Markdown & ZIP
         id: extract
         env:
@@ -62,10 +65,12 @@ jobs:
           if [ "$FORCE_EVERY" = "true" ]; then EXTRA_FLAG="--force-every-link"; fi
           python extract_shares.py --out-dir exports --step-summary "$WRITE_STEP_SUMMARY" $EXTRA_FLAG
       - name: Upload Topic-Named Markdown & ZIP Artifact (7-day retention, never committed to git)
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.extract.outputs.artifact_name || format('share-export-run-{0}', github.run_number) }}
           path: |
             exports/*.md
             exports/*.zip
+          if-no-files-found: ignore
           retention-days: 7
